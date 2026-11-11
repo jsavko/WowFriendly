@@ -267,8 +267,13 @@ do
   ok(R.ValidateEntry({ r = 1, t = tnow + 1000 }), "accept slightly-future time")
   ok(not R.ValidateEntry({ r = 1, t = 5, n = 42 }), "reject non-string note")
   ok(not R.ValidateEntry("junk"), "reject non-table")
-  local _, clean = R.ValidateEntry({ r = 0, t = 5, n = "x" })
-  eq(clean.n, nil, "tombstone drops note")
+  local _, clean = R.ValidateEntry({ r = 0, t = 5, n = " x| " })
+  ok(clean.r == 0 and clean.n == "x", "r = 0 keeps its (sanitized) note: a note-only entry")
+  _, clean = R.ValidateEntry({ r = 0, t = 5 })
+  ok(clean.r == 0 and clean.n == nil, "r = 0 without a note stays a tombstone")
+  _, clean = R.ValidateEntry({ r = 0, t = 5, n = "  " })
+  eq(clean.n, nil, "r = 0 with a blank note is a tombstone")
+  ok(not R.ValidateEntry({ r = 0, t = 5, n = 42 }), "reject non-string note on r = 0")
   _, clean = R.ValidateEntry({ r = 1, t = 5, n = string.rep("a", 150) })
   eq(#clean.n, 100, "note truncated to 100")
   _, clean = R.ValidateEntry({ r = 1, t = 5, n = string.rep("é", 60) })
@@ -332,6 +337,46 @@ do
   eq(R.Merge(db3, "Four Levels", "Author Oneup", { r = 2, t = 10 }), "updated", "equal time: two smiles beat one smile")
   ok(R.Wins({ r = 2, t = 1 }, { r = 1, t = 1 }) and not R.Wins({ r = 1, t = 1 }, { r = 2, t = 1 }), "Wins prefers the higher level at equal time")
   ok(R.Wins({ r = -1, t = 1 }, { r = -2, t = 1 }) and R.Wins({ r = 0, t = 1 }, { r = -1, t = 1 }), "Wins orders 0 > -1 > -2 at equal time")
+
+  -- notes without a rating: r = 0 with a note is live, r = 0 without one is the tombstone
+  ok(R.IsLive({ r = 1, t = 1 }) and R.IsLive({ r = -2, t = 1, n = "x" }), "IsLive: ratings are live")
+  ok(R.IsLive({ r = 0, t = 1, n = "x" }), "IsLive: a note without a rating is live")
+  ok(not R.IsLive({ r = 0, t = 1 }) and not R.IsLive(nil), "IsLive: tombstone and nil are not live")
+  local db4 = { ratings = {} }
+  local ne = R.SetNote(db4, "Noted Only", "Author One", "  good |tank ", 20)
+  ok(ne.r == 0 and ne.n == "good tank" and ne.t == 20, "SetNote writes a sanitized note-only entry")
+  eq(R.SetNote(db4, "Noted Only", "Author One", "better tank", 20).t, 21, "SetNote bumps the timestamp like Set")
+  ok(not pcall(R.SetNote, db4, "Noted Only", "Author One", "   ", 30), "SetNote rejects an empty note")
+  agg = R.Aggregate(db4, "Noted Only")
+  ok(agg ~= nil, "aggregate is not nil with only a note-only entry")
+  eq(agg.notes, 1, "aggregate counts the note-only entry")
+  eq(agg.happy + agg.sad + agg.counts[2] + agg.counts[1] + agg.counts[-1] + agg.counts[-2], 0, "note-only entry is in no rating bucket")
+  ok(#agg.entries == 1 and agg.entries[1].r == 0 and agg.entries[1].n == "better tank", "aggregate lists the note-only entry")
+  eq(agg.newest.n, "better tank", "note-only entry can be the newest")
+  entries, players = R.Count(db4)
+  ok(entries == 1 and players == 1, "Count includes note-only entries")
+  eq(R.AllTargets(db4)[1], "Noted Only", "AllTargets includes note-only players")
+  R.Set(db4, "Noted Only", "Author Two", 1, nil, 25)
+  agg = R.Aggregate(db4, "Noted Only")
+  ok(agg.notes == 1 and agg.happy == 1 and #agg.entries == 2, "notes and ratings aggregate side by side")
+  eq(R.Set(db4, "Noted Only", "Author One", -1, "better tank", 40).n, "better tank", "rating over a note-only entry can carry the note")
+  eq(R.Aggregate(db4, "Noted Only").notes, 0, "a rated entry is no longer counted as a note")
+  -- merge: a note always beats its stripped copy (what a 0.2.0 peer relays) at the same time
+  eq(R.Merge(db4, "Relay Case", "Author One", { r = 0, t = 50, n = "keep me" }), "added", "note-only entry merges")
+  eq(R.Merge(db4, "Relay Case", "Author One", { r = 0, t = 50 }), "skipped", "same-time stripped copy does not overwrite the note")
+  eq(R.GetByAuthor(db4, "Relay Case", "Author One").n, "keep me", "note survives the stripped copy")
+  eq(R.Merge(db4, "Relay Other", "Author One", { r = 0, t = 50 }), "added", "stripped copy stored first")
+  eq(R.Merge(db4, "Relay Other", "Author One", { r = 0, t = 50, n = "keep me" }), "updated", "the note replaces a same-time stripped copy")
+  eq(R.Merge(db4, "Relay Case", "Author One", { r = 0, t = 51 }), "updated", "a newer tombstone clears the note")
+  ok(R.Aggregate(db4, "Relay Case") == nil, "cleared note-only entry is hidden")
+  -- export / import and prune keep note-only entries
+  local db5 = { ratings = {} }
+  R.FromTable(db5, R.ToTable(db4))
+  local imported = R.GetByAuthor(db5, "Relay Other", "Author One")
+  ok(imported and imported.r == 0 and imported.n == "keep me", "note-only entry survives export and import")
+  tnow = tnow + 200 * 86400
+  eq(R.Prune(db4), 1, "prune drops the old tombstone only")
+  ok(R.GetByAuthor(db4, "Relay Other", "Author One") ~= nil, "prune keeps old note-only entries")
 end
 
 ---------------------------------------------------------------------------
@@ -422,8 +467,43 @@ do
   ok(LAST_PRINT:find("No player targeted"), "/wf sad without target explains")
   as(A, dispatch, "sad Jaina Proudmoore")
   ok(LAST_PRINT:find("cannot rate yourself"), "cannot rate self")
+  -- notes need no rating
   as(A, dispatch, "note Nobody Here: x")
-  ok(LAST_PRINT:find("Rate Nobody Here first"), "note requires a rating")
+  e = rating(A, "Nobody Here", A.key)
+  ok(e and e.r == 0 and e.n == "x", "/wf note on an unrated player creates a note-only entry")
+  ok(LAST_PRINT:find('Noted Nobody Here: "x"', 1, true), "/wf note confirms the note")
+  local beforeWho = #PRINTS
+  as(A, dispatch, "who Nobody Here")
+  ok(PRINTS[beforeWho + 1]:find("Nobody Here: 1 note", 1, true), "/wf who summary counts the note")
+  ok(LAST_PRINT:find(':|r   Jaina Proudmoore: "x"', 1, true), "/wf who lists a note-only entry without an icon")
+  as(A, dispatch, "happy Nobody Here")
+  e = rating(A, "Nobody Here", A.key)
+  ok(e and e.r == 1 and e.n == "x", "rating a noted player keeps the note")
+  as(A, dispatch, "note Nobody Here:")
+  e = rating(A, "Nobody Here", A.key)
+  ok(e and e.r == 1 and e.n == nil, "emptying the note on a rated entry keeps the rating")
+  as(A, dispatch, "note Second Person: remember this one")
+  as(A, dispatch, "note Second Person: reworded")
+  e = rating(A, "Second Person", A.key)
+  ok(e and e.r == 0 and e.n == "reworded", "/wf note replaces the note on a note-only entry")
+  as(A, dispatch, "note Second Person:")
+  e = rating(A, "Second Person", A.key)
+  ok(e and e.r == 0 and e.n == nil, "emptying the note on a note-only entry tombstones it")
+  ok(LAST_PRINT:find("Cleared your note for Second Person"), "emptying a note-only entry says the note was cleared")
+  ok(as(A, function() return A.ns.Ratings.Aggregate(A.db, "Second Person") end) == nil, "cleared note is no longer shown")
+  as(A, dispatch, "note Third Person: hello")
+  as(A, dispatch, "clear Third Person")
+  e = rating(A, "Third Person", A.key)
+  ok(e and e.r == 0 and e.n == nil, "/wf clear works on a note-only entry")
+  ok(LAST_PRINT:find("Cleared your note for Third Person"), "/wf clear on a note-only entry says note")
+  as(A, dispatch, "clear Third Person")
+  ok(LAST_PRINT:find("You have no rating for Third Person"), "clearing twice is refused")
+  as(A, dispatch, "note Fourth Person:")
+  ok(LAST_PRINT:find("No note for Fourth Person"), "empty note on an unrated player explains")
+  ok(rating(A, "Fourth Person", A.key) == nil, "empty note on an unrated player stores nothing")
+  as(A, dispatch, "note Jaina Proudmoore: me")
+  ok(LAST_PRINT:find("note about yourself"), "cannot note self")
+  ok(rating(A, "Jaina Proudmoore", A.key) == nil, "self note stores nothing")
   as(A, dispatch, "trust thrall doomhammer")
   ok(A.db.friends["Thrall Doomhammer"], "/wf trust adds")
   as(A, dispatch, "untrust Thrall")
@@ -488,6 +568,8 @@ do
   eq(A.ns.SummaryText({ counts = { [2] = 2, [1] = 0, [-1] = 1, [-2] = 3 } }, "/"),
     S .. S .. " 2/" .. F .. " 1/" .. F .. F .. " 3", "SummaryText skips empty buckets and keeps level order")
   eq(A.ns.SummaryText(nil), "", "SummaryText tolerates nil")
+  eq(A.ns.SummaryText({ counts = { [1] = 1 }, notes = 2 }, "/"), S .. " 1/2 notes", "SummaryText appends the note-only count")
+  eq(A.ns.SummaryText({ counts = {}, notes = 1 }), "1 note", "SummaryText with only a note")
   eq(A.ns.SummaryText({ counts = {} }), "", "SummaryText empty when nothing is rated")
 
   network.clients[A.key] = nil
@@ -618,6 +700,61 @@ do
   eq(agg.counts[-1], 1, "A sees B's one frown")
   eq(agg.counts[1] + agg.counts[-2], 0, "other buckets stay empty")
 
+  -- Notes without a rating travel like ratings
+  advance(200)
+  PRINTS = {}
+  as(A, A.ns.SetNote, "Noted Person", "watch the pulls")
+  flush()
+  e = rating(B, "Noted Person", A.key)
+  ok(e and e.r == 0 and e.n == "watch the pulls", "note-only entry reached B over Battle.net")
+  agg = B.ns.Ratings.Aggregate(B.db, "Noted Person")
+  ok(agg and agg.notes == 1 and agg.happy + agg.sad == 0, "B shows the note without a rating")
+  seen = false
+  for _, p in ipairs(PRINTS) do
+    if p:find('Jaina Proudmoore noted Noted Person: "watch the pulls"', 1, true) then seen = true end
+  end
+  ok(seen, "B's chat message says noted, not cleared")
+  as(A, A.ns.SetNote, "Wordy Person", long)
+  flush()
+  e = rating(B, "Wordy Person", A.key)
+  ok(e and e.r == 0 and e.n and #e.n > 0, "long note-only entry arrives over Battle.net with a note")
+  as(A, A.ns.Rate, "Noted Person", 1)
+  flush()
+  e = rating(B, "Noted Person", A.key)
+  ok(e and e.r == 1 and e.n == "watch the pulls", "rating a noted player later keeps the note at B")
+  as(A, A.ns.Rate, "Wordy Person", 0)
+  flush()
+  e = rating(B, "Wordy Person", A.key)
+  ok(e and e.r == 0 and e.n == nil, "clearing a note-only entry propagates as a tombstone")
+  ok(B.ns.Ratings.Aggregate(B.db, "Wordy Person") == nil, "cleared note no longer shown at B")
+
+  -- A note-only entry too big for Battle.net is dropped, never sent without its note
+  -- (that would be a tombstone). Find a name where only the noteless form would fit.
+  do
+    local seed, letters = 7, {}
+    for i = 1, 400 do
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      letters[i] = string.char(97 + math.floor(seed / 65536) % 26)
+    end
+    local junk = table.concat(letters)
+    local function size(len, note)
+      return #A.ns.Comms.Encode({ m = "R", e = { g = junk:sub(1, len), a = A.key, r = 0, t = serverTime, n = note }, k = A.key }) + 1
+    end
+    local len
+    for l = 100, 400 do
+      if size(l, nil) <= 255 and size(l, "x") > 255 then len = l break end
+    end
+    ok(len ~= nil, "found a payload that only fits without its note")
+    if len then
+      flush()
+      local sent = as(A, function()
+        return A.ns.Comms._internal.SendEntryBN({ via = "BN", target = 2 }, { g = junk:sub(1, len), a = A.key, r = 0, t = serverTime, n = "x" }, "NORMAL")
+      end)
+      eq(sent, false, "over-long note-only entry is not sent")
+      eq(#network.pending, 0, "over-long note-only entry never goes out as a tombstone")
+    end
+  end
+
   -- Untrusted: C is in A's party but not a friend
   local C = NewClient("Sneaky", "Stranger", { bnID = 3, party = "p1" })
   A.party = "p1"
@@ -636,12 +773,20 @@ do
   e = rating(A, "Innocent Bystander", "Sneaky Stranger")
   ok(e and e.r == -1, "trusted-by-first-name sender accepted over party/whisper")
 
+  -- A note-only entry over the normal addon channel (whisper between trusted characters)
+  as(C, C.ns.SetNote, "Whisper Noted", "from the addon channel")
+  flush()
+  e = rating(A, "Whisper Noted", "Sneaky Stranger")
+  ok(e and e.r == 0 and e.n == "from the addon channel", "note-only entry reached A over the addon channel")
+
   -- Relay: B is not C's friend, but learns C's rating through A
   advance(200)
   as(A, A.ns.Comms.SyncNow, true)
   flush()
   e = rating(B, "Innocent Bystander", "Sneaky Stranger")
   ok(e and e.r == -1 and e.n == "poison", "relayed rating keeps the original author")
+  e = rating(B, "Whisper Noted", "Sneaky Stranger")
+  ok(e and e.r == 0 and e.n == "from the addon channel", "relayed note-only entry keeps its note")
 
   -- Lockdown queues sends, then drains on restriction change
   advance(200)
@@ -676,6 +821,86 @@ do
   flush()
   e = rating(G2, "Guild Target", G1.key)
   ok(e and e.r == 1, "guild sharing exchanges ratings when both opt in")
+end
+
+---------------------------------------------------------------------------
+-- Tooltip and right-click menu with notes that have no rating
+---------------------------------------------------------------------------
+section("Tooltip and menu")
+do
+  network.clients = {}
+  local A = NewClient("Jaina", "Proudmoore", {})
+  local menuHook
+  Menu = { ModifyMenu = function(_, fn) menuHook = fn end }
+  local popup
+  StaticPopup_Show = function(which, text, _, data) popup = { which = which, text = text, data = data } end
+  as(A, function()
+    for _, file in ipairs({ "Tooltip", "Menu" }) do
+      assert(loadfile("WowFriendly/" .. file .. ".lua"))("WowFriendly", A.ns)
+    end
+  end)
+  Menu = nil
+  local S = A.ns.SMILE_ICON
+
+  local function tooltipLines(key)
+    local lines = {}
+    local tip = { AddLine = function(_, text) lines[#lines + 1] = text end }
+    as(A, A.ns.Tooltip.AddLines, tip, key)
+    return lines
+  end
+  local function menuLabels(key)
+    local labels, actions = {}, {}
+    local sub = { CreateButton = function(_, label, fn) labels[#labels + 1] = label; actions[label] = fn end }
+    local root = { CreateDivider = function() end, CreateButton = function() return sub end }
+    as(A, menuHook, nil, root, { name = key:match("^(%S+)"), server = key:match("^%S+ (.+)$") })
+    return labels, actions
+  end
+  local function has(list, text)
+    for _, v in ipairs(list) do if v == text then return true end end
+    return false
+  end
+
+  -- unrated player: the note button is there, the clear button is not
+  local labels, actions = menuLabels("Arthas Menethil")
+  ok(has(labels, "Set note..."), "menu offers Set note for an unrated player")
+  ok(not has(labels, "Clear my rating") and not has(labels, "Clear my note"), "menu has no clear button for an unrated player")
+  ok(not has(labels, "Show ratings in chat"), "menu has no chat button when nothing is known")
+  as(A, actions["Set note..."])
+  ok(popup and popup.which == "WOWFRIENDLY_NOTE" and popup.data.key == "Arthas Menethil" and popup.data.note == "", "Set note opens an empty popup without a rating")
+
+  -- note-only entry
+  as(A, A.ns.SetNote, "Arthas Menethil", "pulls for the tank")
+  labels, actions = menuLabels("Arthas Menethil")
+  ok(has(labels, "Edit note...") and has(labels, "Clear my note") and has(labels, "Show ratings in chat"), "menu for a noted player: edit, clear note, show")
+  as(A, actions["Edit note..."])
+  eq(popup.data.note, "pulls for the tank", "Edit note opens the popup with the current note")
+  local lines = tooltipLines("Arthas Menethil")
+  eq(lines[1], "WowFriendly  1 note", "tooltip header for a player with only a note")
+  eq(lines[2], 'Jaina Proudmoore: "pulls for the tank"', "tooltip shows a note-only entry without an icon")
+  A.db.settings.showNotes = false
+  lines = tooltipLines("Arthas Menethil")
+  eq(#lines, 1, "note-only entry is left out of the author list when notes are hidden")
+  A.db.settings.showNotes = true
+  A.db.settings.showAuthors = false
+  lines = tooltipLines("Arthas Menethil")
+  eq(lines[2], '"pulls for the tank"', "tooltip shows the newest note when authors are hidden")
+  A.db.settings.showAuthors = true
+
+  -- rated with a note, then rated without
+  as(A, A.ns.Rate, "Arthas Menethil", 1)
+  labels = menuLabels("Arthas Menethil")
+  ok(has(labels, "Edit note...") and has(labels, "Clear my rating"), "menu for a rated player with a note")
+  lines = tooltipLines("Arthas Menethil")
+  eq(lines[1], "WowFriendly  " .. S .. " 1", "tooltip header after rating the noted player")
+  eq(lines[2], S .. ' Jaina Proudmoore: "pulls for the tank"', "tooltip keeps the note after rating")
+  as(A, A.ns.SetNote, "Arthas Menethil", "")
+  labels, actions = menuLabels("Arthas Menethil")
+  ok(has(labels, "Set note...") and has(labels, "Clear my rating"), "menu for a rated player without a note")
+  as(A, actions["Clear my rating"])
+  labels = menuLabels("Arthas Menethil")
+  ok(has(labels, "Set note...") and not has(labels, "Clear my rating"), "menu after clearing")
+  eq(#tooltipLines("Arthas Menethil"), 0, "no tooltip lines after clearing")
+  StaticPopup_Show = nil
 end
 
 print(string.format("\n%d passed, %d failed", passed, failed))

@@ -227,7 +227,8 @@ function ns.LevelText(value)
 end
 
 -- Summary of an aggregate in level order, skipping empty buckets:
--- "<smile><smile> 2<sep><smile> 1<sep><frown> 1<sep><frown><frown> 2"
+-- "<smile><smile> 2<sep><smile> 1<sep><frown> 1<sep><frown><frown> 2<sep>1 note"
+-- Notes without a rating are counted last ("1 note" / "2 notes").
 function ns.SummaryText(agg, sep)
   local parts = {}
   local counts = agg and agg.counts or {}
@@ -235,10 +236,13 @@ function ns.SummaryText(agg, sep)
     local n = counts[level] or 0
     if n > 0 then parts[#parts + 1] = ns.IconFor(level) .. " " .. n end
   end
+  local notes = agg and agg.notes or 0
+  if notes > 0 then parts[#parts + 1] = notes .. (notes == 1 and " note" or " notes") end
   return table.concat(parts, sep or "  ")
 end
 
--- value: 2, 1, -1, -2 (a rating) or 0 (clear). note: optional string; nil keeps the existing note.
+-- value: 2, 1, -1, -2 (a rating) or 0 (clear: removes rating and note together).
+-- note: optional string; nil keeps the existing note, including one written before rating.
 function ns.Rate(key, value, note)
   if not ns.db then return false end
   if value ~= 0 and not ns.Ratings.IsLevel(value) then
@@ -262,16 +266,17 @@ function ns.Rate(key, value, note)
   local entry
   if value == 0 then
     local existing = ns.Ratings.GetByAuthor(ns.db, key, me)
-    if not existing or existing.r == 0 then
+    if not ns.Ratings.IsLive(existing) then
       ns.Print("You have no rating for %s.", key)
       return false
     end
+    local noteOnly = existing.r == 0
     entry = ns.Ratings.Clear(ns.db, key, me, now())
-    ns.Print("Cleared your rating for %s.", key)
+    ns.Print(noteOnly and "Cleared your note for %s." or "Cleared your rating for %s.", key)
   else
     if note == nil then
       local existing = ns.Ratings.GetByAuthor(ns.db, key, me)
-      if existing and existing.r ~= 0 then note = existing.n end
+      if existing then note = existing.n end
     end
     entry = ns.Ratings.Set(ns.db, key, me, value, note, now())
     local what = ns.LevelText(value)
@@ -287,6 +292,8 @@ function ns.Rate(key, value, note)
   return true
 end
 
+-- Sets, replaces or (with an empty note) removes your note. No rating is needed: a note
+-- for an unrated player is stored as a note-only entry and shared like a rating.
 function ns.SetNote(key, note)
   if not ns.db then return false end
   local me = ns.Identity.SelfKey()
@@ -295,12 +302,26 @@ function ns.SetNote(key, note)
     ns.Print("That is not a valid player name.")
     return false
   end
-  local existing = ns.Ratings.GetByAuthor(ns.db, key, me)
-  if not existing or existing.r == 0 then
-    ns.Print("Rate %s first (/wf happy, /wf veryhappy, /wf sad or /wf verysad), then add a note.", key)
+  if ns.Identity.Matches(key, me) then
+    ns.Print("You cannot write a note about yourself.")
     return false
   end
-  return ns.Rate(key, existing.r, note or "")
+  local existing = ns.Ratings.GetByAuthor(ns.db, key, me)
+  if existing and ns.Ratings.IsLevel(existing.r) then
+    return ns.Rate(key, existing.r, note or "")
+  end
+  local clean = ns.Ratings.SanitizeNote(note)
+  if not clean then
+    -- Emptying the note of a note-only entry removes the entry.
+    if ns.Ratings.IsLive(existing) then return ns.Rate(key, 0) end
+    ns.Print("No note for %s.", key)
+    return false
+  end
+  local entry = ns.Ratings.SetNote(ns.db, key, me, clean, now())
+  ns.Print("Noted %s: \"%s\"", key, entry.n)
+  if ns.Comms and ns.Comms.Broadcast then ns.Comms.Broadcast(key, me, entry) end
+  ns.Fire("RATING_CHANGED", key)
+  return true
 end
 
 -- Describes a player's ratings in chat.
@@ -313,7 +334,7 @@ function ns.Who(key)
   end
   ns.Print("%s: %s", key, ns.SummaryText(agg, "  "))
   for _, e in ipairs(agg.entries) do
-    local line = string.format("  %s %s", ns.IconFor(e.r), e.author)
+    local line = e.r == 0 and ("  " .. e.author) or string.format("  %s %s", ns.IconFor(e.r), e.author)
     if e.n then line = line .. string.format(": \"%s\"", e.n) end
     line = line .. "  |cff888888" .. (date and date("%Y-%m-%d", e.t) or tostring(e.t)) .. "|r"
     ns.Print(line)

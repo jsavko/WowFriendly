@@ -8,16 +8,22 @@ local function AddLines(tooltip, key)
   local agg = ns.Ratings.Aggregate(ns.db, key)
   if not agg then return end
 
-  -- Four buckets in level order: two smiles, one smile, one frown, two frowns.
+  -- Four buckets in level order (two smiles, one smile, one frown, two frowns), then
+  -- the number of notes left without a rating.
   tooltip:AddLine("WowFriendly  " .. ns.SummaryText(agg, "   "), 0.37, 0.83, 1)
 
   if settings.showAuthors then
-    for i, e in ipairs(agg.entries) do
+    -- A note-only entry has nothing to show once notes are hidden.
+    local visible = {}
+    for _, e in ipairs(agg.entries) do
+      if e.r ~= 0 or settings.showNotes then visible[#visible + 1] = e end
+    end
+    for i, e in ipairs(visible) do
       if i > MAX_AUTHOR_LINES then
-        tooltip:AddLine(string.format("   ... and %d more", #agg.entries - MAX_AUTHOR_LINES), 0.6, 0.6, 0.6)
+        tooltip:AddLine(string.format("   ... and %d more", #visible - MAX_AUTHOR_LINES), 0.6, 0.6, 0.6)
         break
       end
-      local text = ns.IconFor(e.r) .. " " .. e.author
+      local text = e.r == 0 and e.author or (ns.IconFor(e.r) .. " " .. e.author)
       if settings.showNotes and e.n then
         text = text .. ": \"" .. e.n .. "\""
       end

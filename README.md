@@ -20,7 +20,8 @@ friends who run the addon, so the group builds a shared memory without anyone re
 Everyone in your circle needs the addon installed for ratings to sync. Battle.net friends are
 trusted automatically; anyone else is added with `/wf trust Name Surname` on both sides.
 Friends still on version 0.1.0 keep syncing, but they do not see two-smile or two-frown
-ratings until they update.
+ratings until they update. Friends on 0.2.0 or older do not see notes written without a rating
+(see [Notes without a rating](#notes-without-a-rating)).
 
 Working from a checkout instead: `WowFriendly/` is the addon folder. `scripts/deploy.sh` syncs it
 into the AddOns directory with `rsync` (`-n` for a dry run), and `scripts/package.sh` builds the
@@ -33,9 +34,9 @@ release zip into `dist/`. The TOC targets interface `16001` (Forever / Midnight 
 | Rate a player | Right-click their portrait or name, open **WowFriendly** and pick 😊😊 Very friendly, 😊 Friendly, ☹ Jerk or ☹☹ Big jerk |
 | Same, from the keyboard | Bind **Two smiles**, **Smile**, **Frown** or **Two frowns at mouseover / target** under Key Bindings > WowFriendly |
 | From chat | `/wf veryhappy`, `/wf happy`, `/wf sad` or `/wf verysad [name]`; short forms `/wf ++`, `/wf +`, `/wf -`, `/wf --` (no name means your target, then mouseover) |
-| Add a note | `/wf note Name Surname: text`, or **WowFriendly > Set note...** in the menu |
+| Add a note (no rating needed) | `/wf note Name Surname: text`, or **WowFriendly > Set note...** in the menu |
 | Rate with a note in one go | `/wf sad Arthas Menethil: ninja looted the sword` |
-| Clear your rating | `/wf clear [name]` or **Clear my rating** in the menu |
+| Clear your rating and note | `/wf clear [name]`, or **Clear my rating** / **Clear my note** in the menu |
 | See what friends said | Mouse over the player, or `/wf who [name]` |
 | Browse everyone rated | `/wf list` |
 
@@ -44,6 +45,20 @@ works too. Each friend's rating is kept separately. The tooltip shows a count pe
 order 😊😊, 😊, ☹, ☹☹ (for example `😊😊 1  😊 2  ☹☹ 1`) and then who said what, so a
 disagreement between friends stays visible instead of being averaged away. Ratings made with
 version 0.1.0 count as one smile or one frown.
+
+### Notes without a rating
+
+A note does not need a smile or a frown. `/wf note Name Surname: text` and **Set note...** work
+on anyone, rated or not. A note for a player you have not rated is saved on its own: it shows on
+the tooltip, in `/wf list` and in `/wf who` as `Your Name: "text"` with no face, is counted
+separately in the summary (`😊 2  1 note`), and syncs to your friends like a rating does.
+
+- Rating the player later keeps the note.
+- **Clear** (`/wf clear`, **Clear my rating** / **Clear my note**) removes rating and note together.
+- Saving an empty note removes the note. If there was no rating, that clears the entry; if there
+  was, the rating stays.
+- Friends on 0.2.0 or older do not see a note-only entry (to them the player is simply unrated).
+  After they update, the note reaches them the next time you edit it.
 
 ## Sharing
 
@@ -57,7 +72,8 @@ client to people you trust, and you only accept data from them:
 How it works: on login, on group changes and when friends come online, the addon says hello
 over addon channels (party, raid, guild, whisper) and Battle.net game data. Trusted peers then
 exchange only what changed since they last synced. Merging is last-writer-wins *per author*, so
-nobody's rating ever overwrites a friend's. A clear travels as a tombstone. Ratings relay through
+nobody's rating ever overwrites a friend's. A clear travels as a tombstone, and a note without
+a rating travels like a rating. Ratings relay through
 mutual friends, so the pool converges even for friends who are never online together. Ratings
 about *you* are never sent to you, and messages claiming to be authored by you are dropped.
 
@@ -93,7 +109,8 @@ Battle.net sharing, trusted-character sharing, guild sharing, debug output.
 - `scripts/setup-lua.sh` builds a local Lua 5.1 into `.tools/` (no sudo) for the checks below.
 - `scripts/check.sh` syntax-checks every addon file and runs `tests/run.lua`, which exercises the
   rating store, identity parsing, command parsing, encoding, and a simulated multi-client sync
-  (Battle.net, trust list, guild opt-in, relays, lockdown queue, export/import).
+  (Battle.net, trust list, guild opt-in, relays, lockdown queue, export/import), and the
+  tooltip lines and right-click menu entries.
 - `scripts/make_icons.py` regenerates `Media/smile.tga` and `frown.tga`.
 - `scripts/deploy.sh [-n]` copies the addon into the local Forever install.
 - Libraries in `WowFriendly/Libs/` are the versions shipped by addons already running on Forever
@@ -108,12 +125,15 @@ Battle.net sharing, trusted-character sharing, guild sharing, debug output.
 3. Target a player, `/wf verysad`, mouse over them: the tooltip shows `☹☹ 1`. Right-click
    them: the **WowFriendly** submenu lists the four levels (😊😊, 😊, ☹, ☹☹) plus Set note and
    Clear. Pick 😊 and the tooltip changes to `😊 1`.
-4. `/wf list` opens the browser; **Clear** removes your rating and the tooltip updates.
-5. `/wf export` on one character, `/wf import` on another: the ratings round-trip.
-6. With a friend running the addon: group up, `/wf sync`, `/wf status` shows them as a peer and
+4. Right-click a player you have not rated: the submenu still has **Set note...** and no Clear.
+   Save a note: the tooltip shows `1 note` and `Your Name: "text"`, and the menu now offers
+   **Edit note...** and **Clear my note**. Pick 😊: the note stays next to the smile.
+5. `/wf list` opens the browser; **Clear** removes your rating and the tooltip updates.
+6. `/wf export` on one character, `/wf import` on another: the ratings round-trip.
+7. With a friend running the addon: group up, `/wf sync`, `/wf status` shows them as a peer and
    `/wf who` on a player they rated shows their entry. Repeat as Battle.net friends on different
    factions. If party whispers do not connect, `/wf trust` each other and sync again.
-7. `/console addonChatRestrictionsForced 1`, rate someone (`/wf status` shows it queued), then
+8. `/console addonChatRestrictionsForced 1`, rate someone (`/wf status` shows it queued), then
    `/console addonChatRestrictionsForced 0`: the queued rating is delivered.
 
 Things not yet verified on a live client are listed in the plan notes under
@@ -124,4 +144,4 @@ spellings are handled).
 ## Not in this version
 
 Nameplate and raid-frame badges, a minimap button, rating from the Group Finder applicant list,
-localization, a neutral "noted" rating that carries only a note.
+localization, clearing a rating while keeping its note.

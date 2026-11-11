@@ -6,9 +6,10 @@
 --   D  delta   { m="D", e={ {g,a,r,t,n}, ... }, k=myKey }
 --   R  rate    { m="R", e={g,a,r,t,n}, k=myKey }        a single live rating
 -- Entries are merged last-writer-wins per (target g, author a); r runs from -2 (two
--- frowns) to 2 (two smiles) and clears travel as tombstones (r = 0). Only trusted
--- senders are accepted: Battle.net friends, the explicit trusted list, and guild
--- members when guild sharing is on.
+-- frowns) to 2 (two smiles). r = 0 with a note n is a note-only entry (a note about a
+-- player the author has not rated); r = 0 without a note is the tombstone a clear
+-- travels as. Only trusted senders are accepted: Battle.net friends, the explicit
+-- trusted list, and guild members when guild sharing is on.
 local _, ns = ...
 
 local Comms, Trust = {}, {}
@@ -187,7 +188,8 @@ local function copyEntry(e)
   return { g = e.g, a = e.a, r = e.r, t = e.t, n = e.n }
 end
 
--- Sends a single entry over Battle.net, shortening the note until it fits.
+-- Sends a single entry over Battle.net, shortening the note until it fits. A note-only
+-- entry (r = 0) is never shortened to nothing: without its note it would be a tombstone.
 local function SendEntryBN(route, entry, prio)
   local e = copyEntry(entry)
   for _ = 1, 8 do
@@ -195,7 +197,9 @@ local function SendEntryBN(route, entry, prio)
     if text and #text + 1 <= MAX_BN_BYTES then return SendBN(text, route.target, prio) end
     if not e.n or e.n == "" then return false end
     local half = math.floor(#e.n / 2)
-    e.n = ns.Ratings.SanitizeNote(e.n:sub(1, half))
+    local shorter = ns.Ratings.SanitizeNote(e.n:sub(1, half))
+    if not shorter and e.r == 0 then return false end
+    e.n = shorter
   end
   return false
 end
@@ -418,11 +422,13 @@ local function OnRate(msg, ctx)
     local e = msg.e
     local target = ns.Identity.KeyFromSender(e.g)
     local author = ns.Identity.KeyFromSender(e.a)
-    if e.r == 0 then
+    local note = type(e.n) == "string" and ns.Ratings.SanitizeNote(e.n)
+    if e.r == 0 and note then
+      ns.Print("%s noted %s: \"%s\"", author, target, note)
+    elseif e.r == 0 then
       ns.Print("%s cleared their rating of %s.", author, target)
     else
       local what = ns.LevelText(e.r)
-      local note = type(e.n) == "string" and ns.Ratings.SanitizeNote(e.n)
       ns.Print("%s rated %s as %s%s", author, target, what, note and (": \"" .. note .. "\"") or ".")
     end
     ns.Fire("RATING_CHANGED", target)

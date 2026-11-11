@@ -40,7 +40,8 @@ end
 local function BuildMenu(rootDescription, key)
   local me = ns.Identity.SelfKey()
   local mine = me and ns.Ratings.GetByAuthor(ns.db, key, me)
-  local hasMine = mine and mine.r ~= 0
+  local hasMine = ns.Ratings.IsLive(mine)
+  local noteOnly = hasMine and mine.r == 0
 
   rootDescription:CreateDivider()
   local sub = rootDescription:CreateButton("WowFriendly")
@@ -50,9 +51,10 @@ local function BuildMenu(rootDescription, key)
     local value = level
     sub:CreateButton(MenuLabel(level), function() ns.Rate(key, value) end)
   end
+  -- A note needs no rating, so the note button is always there.
+  sub:CreateButton(hasMine and mine.n and "Edit note..." or "Set note...", function() ns.PromptNote(key) end)
   if hasMine then
-    sub:CreateButton("Set note...", function() ns.PromptNote(key) end)
-    sub:CreateButton("Clear my rating", function() ns.Rate(key, 0) end)
+    sub:CreateButton(noteOnly and "Clear my note" or "Clear my rating", function() ns.Rate(key, 0) end)
   end
   if ns.Ratings.Aggregate(ns.db, key) then
     sub:CreateButton("Show ratings in chat", function() ns.Who(key) end)
@@ -144,11 +146,7 @@ function ns.PromptNote(key)
   if not ns.db or not StaticPopup_Show then return end
   local me = ns.Identity.SelfKey()
   local mine = me and ns.Ratings.GetByAuthor(ns.db, key, me)
-  if not mine or mine.r == 0 then
-    ns.Print("Rate %s first (pick a smile or frown level), then add a note.", key)
-    return
-  end
-  StaticPopup_Show("WOWFRIENDLY_NOTE", key, nil, { key = key, note = mine.n or "" })
+  StaticPopup_Show("WOWFRIENDLY_NOTE", key, nil, { key = key, note = mine and mine.n or "" })
 end
 
 ns.Menu = { ResolveKey = ResolveKey, IsGamepadUI = IsGamepadUI }

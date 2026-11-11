@@ -1,7 +1,9 @@
 -- WowFriendly: rating store. Pure Lua with no WoW API so it can run under plain Lua 5.1.
 --
 -- db.ratings[target][author] = { r = 2|1|-1|-2|0, t = authorTime, n = note|nil, rt = receivedTime }
---   r  : 2 two smiles, 1 one smile, -1 one frown, -2 two frowns, 0 tombstone (cleared)
+--   r  : 2 two smiles, 1 one smile, -1 one frown, -2 two frowns, 0 no rating
+--        r = 0 with a note is a note-only entry (live, shown and synced like a rating);
+--        r = 0 without a note is the tombstone left by a clear
 --   t  : the author's server timestamp for this entry; last-writer-wins per (target, author)
 --   n  : optional note, at most MAX_NOTE characters
 --   rt : when this client first stored this version (local only, never shipped)
@@ -18,6 +20,13 @@ Ratings.MAX_LEVEL = 2      -- ratings run from -MAX_LEVEL to MAX_LEVEL, skipping
 function Ratings.IsLevel(r)
   return type(r) == "number" and r == math.floor(r) and r ~= 0
     and r >= -Ratings.MAX_LEVEL and r <= Ratings.MAX_LEVEL
+end
+
+-- True for an entry that should be shown: a rating, or a note without a rating.
+-- False for a tombstone (r = 0 and no note).
+function Ratings.IsLive(e)
+  if type(e) ~= "table" then return false end
+  return Ratings.IsLevel(e.r) or (e.r == 0 and e.n ~= nil)
 end
 
 -- Time source; tests override this.
@@ -61,12 +70,9 @@ function Ratings.ValidateEntry(entry)
   if r ~= 0 and not Ratings.IsLevel(r) then return false, "bad rating" end
   if not isInteger(t) then return false, "bad time" end
   if t > Ratings.now() + Ratings.MAX_FUTURE then return false, "time in future" end
-  local n = nil
-  if r ~= 0 then
-    if entry.n ~= nil and type(entry.n) ~= "string" then return false, "bad note" end
-    n = Ratings.SanitizeNote(entry.n)
-  end
-  return true, { r = r, t = t, n = n }
+  if entry.n ~= nil and type(entry.n) ~= "string" then return false, "bad note" end
+  -- r = 0 keeps its note: that is a note-only entry. Without one it is a tombstone.
+  return true, { r = r, t = t, n = Ratings.SanitizeNote(entry.n) }
 end
 
 -- Deterministic ordering for equal timestamps so every peer picks the same winner.
@@ -111,6 +117,19 @@ function Ratings.Set(db, target, author, value, note, t)
   return entry
 end
 
+-- Records the local player's note for a target they have not rated (a note-only
+-- entry). Same strictly-newer timestamp rule as Set.
+function Ratings.SetNote(db, target, author, note, t)
+  local clean = Ratings.SanitizeNote(note)
+  assert(clean ~= nil, "note must not be empty")
+  t = t or Ratings.now()
+  local existing = Ratings.GetByAuthor(db, target, author)
+  if existing and existing.t >= t then t = existing.t + 1 end
+  local entry = { r = 0, t = t, n = clean, rt = Ratings.now() }
+  bucket(db, target, true)[author] = entry
+  return entry
+end
+
 -- Writes a tombstone so the clear propagates to peers.
 function Ratings.Clear(db, target, author, t)
   t = t or Ratings.now()
@@ -132,12 +151,13 @@ function Ratings.Merge(db, target, author, entry)
   return existing and "updated" or "added"
 end
 
--- Visible ratings for a target: a count per level, happy/sad totals, and entries sorted
--- newest first. Nil when none.
+-- Visible entries for a target: a count per level, happy/sad totals, the number of
+-- note-only entries (notes), and entries sorted newest first (note-only ones have
+-- r = 0). Nil when there is nothing live.
 function Ratings.Aggregate(db, target)
   local authors = bucket(db, target, false)
   if not authors then return nil end
-  local result = { happy = 0, sad = 0, counts = {}, entries = {} }
+  local result = { happy = 0, sad = 0, notes = 0, counts = {}, entries = {} }
   for level = -Ratings.MAX_LEVEL, Ratings.MAX_LEVEL do
     if level ~= 0 then result.counts[level] = 0 end
   end
@@ -150,6 +170,9 @@ function Ratings.Aggregate(db, target)
         result.sad = result.sad + 1
       end
       result.entries[#result.entries + 1] = { author = author, r = e.r, t = e.t, n = e.n }
+    elseif Ratings.IsLive(e) then
+      result.notes = result.notes + 1
+      result.entries[#result.entries + 1] = { author = author, r = 0, t = e.t, n = e.n }
     end
   end
   if #result.entries == 0 then return nil end
@@ -219,13 +242,14 @@ function Ratings.FromTable(db, tbl, isValidKey, skipTarget)
   return added, updated, skipped
 end
 
--- Number of (target, author) pairs that are live ratings, and number of rated players.
+-- Number of live (target, author) entries (ratings and note-only entries), and the
+-- number of players that have at least one.
 function Ratings.Count(db)
   local entries, players = 0, 0
   for _, authors in pairs(db.ratings) do
     local live = 0
     for _, e in pairs(authors) do
-      if e.r ~= 0 then live = live + 1 end
+      if Ratings.IsLive(e) then live = live + 1 end
     end
     if live > 0 then players = players + 1 end
     entries = entries + live
@@ -233,12 +257,12 @@ function Ratings.Count(db)
   return entries, players
 end
 
--- Sorted list of targets that have at least one live rating.
+-- Sorted list of targets that have at least one live entry (rating or note).
 function Ratings.AllTargets(db)
   local list = {}
   for target, authors in pairs(db.ratings) do
     for _, e in pairs(authors) do
-      if e.r ~= 0 then
+      if Ratings.IsLive(e) then
         list[#list + 1] = target
         break
       end
@@ -255,7 +279,7 @@ function Ratings.Prune(db, maxAge)
   local removed = 0
   for target, authors in pairs(db.ratings) do
     for author, e in pairs(authors) do
-      if e.r == 0 and (e.rt or e.t) < cutoff then
+      if not Ratings.IsLive(e) and (e.rt or e.t) < cutoff then
         authors[author] = nil
         removed = removed + 1
       end

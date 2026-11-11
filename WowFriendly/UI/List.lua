@@ -166,6 +166,7 @@ function List.Refresh()
         local authors = {}
         for i, e in ipairs(agg.entries) do
           if i > MAX_AUTHORS then break end
+          -- A note-only entry (r = 0) has no icon, just the name.
           authors[#authors + 1] = ns.IconFor(e.r) .. e.author
         end
         local info = table.concat(authors, ", ")
@@ -174,7 +175,7 @@ function List.Refresh()
         row.info:SetText(info)
         row.date:SetText(date and date("%Y-%m-%d", agg.newest.t) or "")
         local mine = me and ns.Ratings.GetByAuthor(ns.db, key, me)
-        if mine and mine.r ~= 0 then row.clear:Show() else row.clear:Hide() end
+        if ns.Ratings.IsLive(mine) then row.clear:Show() else row.clear:Hide() end
         row:Show()
       end
     end
