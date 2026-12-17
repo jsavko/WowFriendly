@@ -2459,6 +2459,8 @@ do
     E.ns.frame:Fire("SCENARIO_COMPLETED")
   end)
   ok(E.db.spike.senders.PARTY["first surname"] == 1, "sender shapes of real traffic are counted")
+  ok(E.db.spike.traffic["in PARTY from others"] == 1, "messages from others are counted apart from own echoes")
+  ok(E.db.spike.run.account and E.db.spike.run.account.IsTrialAccount == "no such function", "account restriction flags are recorded")
   ok(E.db.spike.events.SCENARIO_COMPLETED == 1, "completion events that fire are counted")
   E.party = "s1"
   rosterUpdate(E)

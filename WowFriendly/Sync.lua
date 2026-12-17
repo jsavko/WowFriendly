@@ -207,6 +207,9 @@ local handlers = { H = OnHello, S = OnSince, D = OnDelta, R = OnRate, O = OnOpin
 local function HandleMessage(msg, ctx)
   if type(msg.m) ~= "string" or not handlers[msg.m] then return end
   local trust = Trust.Classify(ctx)
+  if ns.Spike then
+    ns.Spike.Count(string.format("in %s %s %s", ctx.via == "BN" and "BN" or tostring(ctx.distribution), msg.m, trust or "untrusted"))
+  end
   if not trust then
     ns.Debug("sync: dropped %s from untrusted %s", msg.m, tostring(ctx.senderKey or ctx.sender))
     return

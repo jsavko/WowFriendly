@@ -164,6 +164,7 @@ end
 function Comms.QueueLength() return #queue end
 
 local function SendAddon(text, dist, target, prio, ttl)
+  if ns.Spike then ns.Spike.Count("out " .. tostring(dist)) end
   Enqueue({ kind = "ADDON", text = text, dist = dist, target = target, prio = prio or "NORMAL", ttl = ttl })
   return true
 end
@@ -277,7 +278,10 @@ local function OnAddonMessage(prefix, text, distribution, sender)
   if not text or not sender then return end
   local senderKey = ns.Identity.KeyFromSender(sender)
   if not senderKey then return end
-  if ns.Spike then ns.Spike.SawSender(distribution, sender) end
+  if ns.Spike then
+    local self = myKey()
+    ns.Spike.SawSender(distribution, sender, self ~= nil and ns.Identity.Matches(senderKey, self))
+  end
   -- Chat channels are public: Channel.lua handles them and nothing there reaches Sync.
   if distribution == "CHANNEL" then
     if ns.Channel then ns.Channel.OnAddonMessage(text, sender, senderKey) end

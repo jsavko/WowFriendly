@@ -30,6 +30,7 @@ local function settings() return ns.db and ns.db.settings or ns.defaults end
 
 local function SendOpinions(peer, entries, prio)
   if #entries == 0 then return end
+  if ns.Spike then ns.Spike.Count("out WHISPER O") end
   Comms.SendList({ via = "ADDON", dist = "WHISPER", target = peer.target }, "O", entries, prio or "NORMAL")
 end
 
@@ -159,6 +160,7 @@ function Meet.OnOpinions(msg, ctx)
       end
     end
   end
+  if ns.Spike then ns.Spike.Count(changed > 0 and "in O kept" or "in O nothing kept") end
   ns.Debug("meet: %d opinions from %s (%s), %d kept", #msg.e, tostring(sender), tostring(ctx.trust), changed)
   if changed > 0 then
     ns.Public.Enforce(ns.db)

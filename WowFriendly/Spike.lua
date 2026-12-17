@@ -30,8 +30,9 @@ function Spike.Shape(sender)
   return shape
 end
 
--- Passive: the shape of sender names per distribution, from real traffic.
-function Spike.SawSender(distribution, sender)
+-- Passive: the shape of sender names per distribution, from real traffic. `own` marks
+-- our own message coming back, so echoes can be told from what other players sent.
+function Spike.SawSender(distribution, sender, own)
   local s = store()
   if not s or type(distribution) ~= "string" then return end
   s.senders = s.senders or {}
@@ -39,6 +40,31 @@ function Spike.SawSender(distribution, sender)
   local seen = s.senders[distribution] or {}
   seen[shape] = (seen[shape] or 0) + 1
   s.senders[distribution] = seen
+  Spike.Count("in " .. distribution .. (own and " own echo" or " from others"))
+end
+
+-- Passive: counts one thing that happened, by name ("out WHISPER O", "in PARTY H group").
+-- Names only, never who or what about.
+function Spike.Count(what)
+  local s = store()
+  if not s or type(what) ~= "string" then return end
+  s.traffic = s.traffic or {}
+  s.traffic[what] = (s.traffic[what] or 0) + 1
+end
+
+-- Trial and otherwise restricted accounts cannot use every chat feature.
+local function AccountFlags()
+  local flags = {}
+  for _, name in ipairs({ "IsTrialAccount", "IsRestrictedAccount", "IsVeteranTrialAccount" }) do
+    local fn = _G[name]
+    if type(fn) == "function" then
+      local ok, value = pcall(fn)
+      flags[name] = ok and tostring(ns.Readable(value)) or "error"
+    else
+      flags[name] = "no such function"
+    end
+  end
+  return flags
 end
 
 -- Passive: were group members' names readable, inside and outside instances?
@@ -88,6 +114,7 @@ local function finish()
   store().run = run
   ns.Print("Spike results (saved; /reload writes them to disk):")
   ns.Print("  name: UnitFullName = %s, %s; realm = %s", tostring(run.name), tostring(run.second), tostring(run.realm))
+  ns.Print("  account: trial = %s, restricted = %s", tostring(run.account.IsTrialAccount), tostring(run.account.IsRestrictedAccount))
   local order = { "w:full", "group", "channel" }
   for _, tag in ipairs(order) do
     if run.sent[tag] then
@@ -120,7 +147,7 @@ function Spike.Run()
     return false
   end
   running = { time = ns.Now(), build = GetBuildInfo and select(4, GetBuildInfo()) or nil,
-    name = name, second = second, realm = realm, sent = {}, got = {}, skipped = {} }
+    name = name, second = second, realm = realm, account = AccountFlags(), sent = {}, got = {}, skipped = {} }
   if C_ChatInfo.RegisterAddonMessagePrefix then pcall(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX) end
   ns.RegisterEvent("CHAT_MSG_ADDON", function(prefix, text, channel, sender)
     if not running or ns.Readable(prefix, "string") ~= PREFIX then return end
