@@ -161,7 +161,7 @@ syncing. Additions that old clients ignore (`HandleMessage` drops unknown `m`, `
 ## Tasks
 
 ### 0. In-game spike (results go into Notes; nothing here blocks phases 1 to 3)
-- [ ] In a party of two non-friend characters, both with `/wf debug` on, record the exact sender
+- [x] In a party of two non-friend characters, both with `/wf debug` on, record the exact sender
   string of a PARTY and of a WHISPER addon message (first name only, both names, realm suffix).
 - [ ] Record whether an addon WHISPER to a non-friend party member is delivered when addressed by
   first name, and when addressed by both names.
@@ -360,6 +360,15 @@ syncing. Additions that old clients ignore (`HandleMessage` drops unknown `m`, `
     depends on it and the module's own echo check agrees.
   - Item 3 and the completion events: no data yet; noted passively in `db.spike.roster` and
     `db.spike.events` the next time the character is in an instance group.
+- **Second spike run, 2026-12-17, in a party** (same character, build 16001):
+  - Item 1, PARTY: the sender string is `First Last`, no realm, the same as WHISPER and
+    CHANNEL. Item 1 is answered for all three; the code already assumes this form.
+  - Party member names were readable outside an instance (`world:readable`, 2 roster reads).
+    Nothing yet from inside an instance or a boss fight, and no completion event has fired.
+  - The only addon traffic seen was the character's own echo (1 on PARTY, 5 on CHANNEL), so
+    there is still no evidence either way on a whisper reaching a non-friend group member.
+  - The first-run panel was shown and all four circles are on in the saved settings; the
+    Settings and Welcome UI ran on the live client without stopping the addon from loading.
 - **Consequences applied** (the user also corrected this directly: names are first and last
   name with no server):
   - The test harness's server now sends `First Last` and delivers a whisper only to the full
