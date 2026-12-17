@@ -1,4 +1,5 @@
--- WowFriendly: window listing every rated player.
+-- WowFriendly: window listing every player any circle has rated, or that you grouped with.
+-- The circle button narrows it: All, Mine, Friends, Guild, Everyone, Grouped with.
 local _, ns = ...
 ns.UI = ns.UI or {}
 
@@ -17,8 +18,23 @@ local COL_DATE_RIGHT, COL_DATE_WIDTH = -60, 76
 local COL_CLEAR_WIDTH = 52
 local SCROLL_LEFT, SCROLL_RIGHT = 12, -32
 
-local frame, scroll, content, filterBox, countText
+local MAX_ROWS = 300 -- rows are real frames; past this the count line asks for a filter
+
+-- The circle filter cycles through these. `circle` names a Reputation circle that must
+-- have something; "met" lists the players in db.encounters.
+local MODES = {
+  { label = "All" },
+  { label = "Mine", circle = "you" },
+  { label = "Friends", circle = "friends" },
+  { label = "Guild", circle = "guild" },
+  { label = "Everyone", circle = "everyone" },
+  { label = "Grouped with", met = true },
+}
+local CHIP = { you = "me", friends = "friend", guild = "guild", group = "group", everyone = "all" }
+
+local frame, scroll, content, filterBox, countText, modeButton
 local rows = {}
+local mode = 1
 
 local function GetRow(i)
   if rows[i] then return rows[i] end
@@ -86,7 +102,7 @@ local function Build()
   frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
   frame:SetFrameStrata("DIALOG")
   frame:Hide()
-  if frame.TitleText then frame.TitleText:SetText("WowFriendly - rated players") end
+  if frame.TitleText then frame.TitleText:SetText("WowFriendly - players") end
   if UISpecialFrames then table.insert(UISpecialFrames, frame:GetName()) end
 
   local filterLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -100,6 +116,16 @@ local function Build()
   filterBox:SetScript("OnTextChanged", function() List.Refresh() end)
   filterBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 
+  modeButton = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+  modeButton:SetSize(150, 22)
+  modeButton:SetPoint("LEFT", filterBox, "RIGHT", 14, 0)
+  modeButton:SetText("Circle: " .. MODES[mode].label)
+  modeButton:SetScript("OnClick", function(self)
+    mode = mode % #MODES + 1
+    self:SetText("Circle: " .. MODES[mode].label)
+    List.Refresh()
+  end)
+
   countText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   countText:SetPoint("TOPRIGHT", -16, -40)
 
@@ -112,7 +138,7 @@ local function Build()
   end
   Header("Ratings", "TOPLEFT", SCROLL_LEFT + COL_ICONS + 4)
   Header("Player", "TOPLEFT", SCROLL_LEFT + COL_NAME)
-  Header("Who said what (newest first)", "TOPLEFT", SCROLL_LEFT + COL_INFO)
+  Header("Who said what (frowns first)", "TOPLEFT", SCROLL_LEFT + COL_INFO)
   Header("Last rated", "TOPRIGHT", SCROLL_RIGHT + COL_DATE_RIGHT)
 
   scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
@@ -138,45 +164,98 @@ local function Build()
   button("Settings", "BOTTOMRIGHT", -14, function() ns.UI.Options.Open() end)
 end
 
-local function matches(key, agg, filter)
+local function matches(key, rep, filter)
   if filter == "" then return true end
   if key:lower():find(filter, 1, true) then return true end
-  for _, e in ipairs(agg.entries) do
-    if e.author:lower():find(filter, 1, true) then return true end
-    if e.n and e.n:lower():find(filter, 1, true) then return true end
+  for _, circle in ipairs(rep.list) do
+    for _, e in ipairs(circle.entries) do
+      if e.author:lower():find(filter, 1, true) then return true end
+      if e.n and e.n:lower():find(filter, 1, true) then return true end
+    end
   end
   return false
+end
+
+-- Every player the list could show: rated in any circle, or grouped with.
+local function Candidates()
+  local seen, list = {}, {}
+  local function take(key)
+    if not seen[key] then
+      seen[key] = true
+      list[#list + 1] = key
+    end
+  end
+  for _, key in ipairs(ns.Ratings.AllTargets(ns.db)) do take(key) end
+  for _, key in ipairs(ns.Public.AllTargets(ns.db)) do take(key) end
+  for key in pairs(ns.session.group) do take(key) end
+  for key in pairs(ns.db.encounters) do take(key) end
+  table.sort(list)
+  return list
+end
+
+-- "<frown><frown>Jaina Proudmoore (friend), <smile>Uther (guild) +3": frowns first.
+local function AuthorChips(rep)
+  local chips, total = {}, 0
+  local function add(e)
+    total = total + 1
+    if #chips < MAX_AUTHORS then
+      chips[#chips + 1] = string.format("%s%s |cff888888(%s)|r", ns.IconFor(e.r), e.author, CHIP[e.circle] or e.circle)
+    end
+  end
+  for _, circle in ipairs(rep.list) do
+    for _, e in ipairs(circle.frowns) do add(e) end
+  end
+  for _, circle in ipairs(rep.list) do
+    for _, e in ipairs(circle.entries) do
+      if e.r >= 0 then add(e) end
+    end
+  end
+  local text = table.concat(chips, ", ")
+  if total > #chips then text = text .. string.format(" +%d", total - #chips) end
+  return text
 end
 
 function List.Refresh()
   if not frame or not frame:IsShown() or not ns.db then return end
   local filter = (filterBox:GetText() or ""):lower()
   local me = ns.Identity.SelfKey()
-  local shown, total = 0, 0
-  for _, key in ipairs(ns.Ratings.AllTargets(ns.db)) do
-    local agg = ns.Ratings.Aggregate(ns.db, key)
-    if agg then
+  local current = MODES[mode]
+  local frowned = ns.db.settings.distrustFrowned and ns.Reputation.FrownedBy(ns.db, me) or nil
+  local shown, matched, total = 0, 0, 0
+  for _, key in ipairs(Candidates()) do
+    local rep = ns.ReputationFor(key, frowned)
+    local inMode
+    if current.met then
+      inMode = rep.encounters ~= nil
+    elseif current.circle then
+      inMode = rep.circles[current.circle] ~= nil
+    else
+      inMode = not rep.empty
+    end
+    if inMode then
       total = total + 1
-      if matches(key, agg, filter) then
-        shown = shown + 1
-        local row = GetRow(shown)
-        row.key = key
-        row.icons:SetText(ns.SummaryText(agg, " "))
-        row.name.text:SetText(key)
-        local authors = {}
-        for i, e in ipairs(agg.entries) do
-          if i > MAX_AUTHORS then break end
-          -- A note-only entry (r = 0) has no icon, just the name.
-          authors[#authors + 1] = ns.IconFor(e.r) .. e.author
+      if matches(key, rep, filter) then
+        matched = matched + 1
+        if shown < MAX_ROWS then
+          shown = shown + 1
+          local row = GetRow(shown)
+          row.key = key
+          row.icons:SetText(ns.SummaryText(rep, " "))
+          row.name.text:SetText(key)
+          local info = AuthorChips(rep)
+          local newest = rep.newest
+          if newest and newest.n then info = info .. "  |cffbbbbbb\"" .. newest.n .. "\"|r" end
+          if current.met or rep.empty then
+            local met = ns.EncounterText(rep.encounters)
+            if met then info = (info ~= "" and (info .. "  ") or "") .. "|cff888888" .. met .. "|r" end
+          end
+          row.info:SetText(info)
+          local stamp = newest and newest.t or (rep.encounters and rep.encounters.last)
+          row.date:SetText(stamp and date and date("%Y-%m-%d", stamp) or "")
+          local mine = me and ns.Ratings.GetByAuthor(ns.db, key, me)
+          if ns.Ratings.IsLive(mine) then row.clear:Show() else row.clear:Hide() end
+          row:Show()
         end
-        local info = table.concat(authors, ", ")
-        if #agg.entries > MAX_AUTHORS then info = info .. string.format(" +%d", #agg.entries - MAX_AUTHORS) end
-        if agg.newest.n then info = info .. "  |cffbbbbbb\"" .. agg.newest.n .. "\"|r" end
-        row.info:SetText(info)
-        row.date:SetText(date and date("%Y-%m-%d", agg.newest.t) or "")
-        local mine = me and ns.Ratings.GetByAuthor(ns.db, key, me)
-        if ns.Ratings.IsLive(mine) then row.clear:Show() else row.clear:Hide() end
-        row:Show()
       end
     end
   end
@@ -184,10 +263,13 @@ function List.Refresh()
   local width = scroll:GetWidth()
   content:SetWidth(width and width > 0 and width or (FRAME_WIDTH - SCROLL_LEFT + SCROLL_RIGHT))
   content:SetHeight(math.max(1, shown * ROW_HEIGHT))
-  if shown == total then
-    countText:SetText(string.format("%d rated players", total))
+  local what = current.met and "players grouped with" or "rated players"
+  if shown < matched then
+    countText:SetText(string.format("first %d of %d %s, type a filter", shown, matched, what))
+  elseif matched == total then
+    countText:SetText(string.format("%d %s", total, what))
   else
-    countText:SetText(string.format("%d of %d rated players", shown, total))
+    countText:SetText(string.format("%d of %d %s", matched, total, what))
   end
 end
 
@@ -209,3 +291,7 @@ end
 ns.OnInit(function()
   ns.On("RATING_CHANGED", function() List.Refresh() end)
 end)
+
+-- Exposed for tests.
+List._rows = function() return rows end
+List._modeButton = function() return modeButton end

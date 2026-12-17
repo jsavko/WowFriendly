@@ -9,12 +9,15 @@ local USAGE = {
   "/wf ++ | + | - | --           short forms of the four ratings above",
   "/wf clear [name]              remove your rating and note",
   "/wf note [name:] <text>       set or replace your note (no rating needed)",
-  "/wf who [name]                show everything your circle has said about a player",
+  "/wf who [name]                show what each circle says about a player, frowns first",
   "/wf list                      open the rated players window",
-  "/wf trust <Name Surname>      trust a character's ratings (also: untrust, trusted)",
+  "/wf group                     rate the members of your group (or of the last one)",
+  "/wf trust <Name Surname>      add a character to your Friends circle (also: untrust, trusted)",
+  "/wf friends|guild|group|everyone on|off   switch a sharing circle",
+  "/wf ignore <name>             drop and hide a rater's ratings (also: unignore, ignored)",
   "/wf sync                      say hello to friends and sync now",
   "/wf export | import           share ratings as a text string",
-  "/wf status                    show counts, peers and queue",
+  "/wf status                    show each circle, peers and queue",
   "/wf config                    open settings",
   "/wf debug                     toggle debug output",
   "Names with a surname take a colon before the note: /wf sad Arthas Menethil: ninja looted",
@@ -117,9 +120,96 @@ local function listTrusted()
   else
     ns.Print("Trusted characters (%d): %s", #names, table.concat(names, ", "))
   end
-  if ns.db.settings.shareGuild then
-    ns.Print("Guild sharing is ON: guild members running WowFriendly are also trusted.")
+  if not ns.db.settings.shareFriends then
+    ns.Print("The Friends circle is OFF: nothing is exchanged with them. /wf friends on")
   end
+end
+
+local CIRCLE_ABOUT = {
+  friends = "Battle.net friends and trusted characters: ratings and notes both ways, and they pass on what their friends said",
+  guild = "guild members: your own ratings and notes, and theirs in return",
+  group = "the group you are in: you and other addon users whisper each other your ratings of the other members (no notes); forgotten when the group ends",
+  everyone = "anyone you group with who also opted in: your ratings, named, without notes. The rated player can see them too",
+}
+
+local function onOff(value) return value and "ON" or "off" end
+
+-- /wf friends|guild|group|everyone [on|off]
+local function circleCommand(circle, rest)
+  local key = ns.Sync.CIRCLE_SETTING[circle]
+  local label = circle:gsub("^%l", string.upper)
+  local arg = (rest or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+  if arg == "" then
+    ns.Print("%s is %s (%s). /wf %s on|off", label, onOff(ns.db.settings[key]), CIRCLE_ABOUT[circle], circle)
+    return
+  end
+  local enabled
+  if arg == "on" or arg == "1" or arg == "yes" then enabled = true
+  elseif arg == "off" or arg == "0" or arg == "no" then enabled = false
+  else
+    ns.Print("Usage: /wf %s on|off", circle)
+    return
+  end
+  ns.Sync.SetCircle(circle, enabled)
+  ns.Print("%s is now %s: %s.", label, onOff(enabled), CIRCLE_ABOUT[circle])
+end
+
+local function ignoreCommand(rest, ignore)
+  local key = ns.Identity.KeyFromInput(rest or "")
+  if not key then
+    ns.Print("Usage: /wf %s <name>", ignore and "ignore" or "unignore")
+    return
+  end
+  ns.SetIgnored(key, ignore)
+end
+
+local function listIgnored()
+  local names = {}
+  for name, on in pairs(ns.db.ignored) do
+    if on then names[#names + 1] = name end
+  end
+  table.sort(names)
+  if #names == 0 then
+    ns.Print("You are not ignoring any rater.")
+  else
+    ns.Print("Ignored raters (%d): %s", #names, table.concat(names, ", "))
+  end
+end
+
+local function groupCommand()
+  if ns.UI and ns.UI.Group and ns.UI.Group.Show and ns.UI.Group.Show() then return end
+  -- No window on this client (or nobody to show): list the members in chat instead.
+  local members = ns.Trust.RosterList()
+  if #members == 0 then members = ns.lastGroup or {} end
+  if #members == 0 then
+    ns.Print("You are not in a group and no earlier group is remembered.")
+    return
+  end
+  ns.Print("Group members (rate with /wf happy|sad <name>):")
+  for _, key in ipairs(members) do
+    local rep = ns.ReputationFor(key)
+    local summary = ns.SummaryText(rep, "  ")
+    ns.Print("  %s%s", key, summary ~= "" and ("  " .. summary) or "")
+  end
+end
+
+local function statusCircles()
+  local s = ns.db.settings
+  local bySrc = ns.Ratings.CountBySrc(ns.db)
+  local inGroup = 0
+  for _, authors in pairs(ns.session.group) do
+    for _ in pairs(authors) do inGroup = inGroup + 1 end
+  end
+  local ignored = 0
+  for _, on in pairs(ns.db.ignored) do
+    if on then ignored = ignored + 1 end
+  end
+  ns.Print("  You: %d ratings and notes", bySrc.self)
+  ns.Print("  Friends %s: %d ratings", onOff(s.shareFriends), bySrc.friend)
+  ns.Print("  Guild %s: %d ratings", onOff(s.shareGuild), bySrc.guild)
+  ns.Print("  Group %s: %d ratings heard in this group", onOff(s.shareGroup), inGroup)
+  ns.Print("  Everyone %s: %d ratings", onOff(s.shareEveryone), (ns.Public.Count(ns.db)))
+  ns.Print("  Grouped with %d players, ignoring %d raters.", ns.Encounters.Count(ns.db), ignored)
 end
 
 local handlers = {}
@@ -148,6 +238,22 @@ handlers.who = function(rest)
   if key then ns.Who(key) end
 end
 handlers.list = function() if ns.UI and ns.UI.List then ns.UI.List.Toggle() end end
+handlers.group = function(rest)
+  local arg = (rest or ""):lower()
+  if arg == "on" or arg == "off" then return circleCommand("group", rest) end
+  groupCommand()
+end
+handlers.friends = function(rest) circleCommand("friends", rest) end
+handlers.guild = function(rest) circleCommand("guild", rest) end
+handlers.everyone = function(rest) circleCommand("everyone", rest) end
+handlers.public = handlers.everyone
+handlers.ignore = function(rest) ignoreCommand(rest, true) end
+handlers.unignore = function(rest) ignoreCommand(rest, false) end
+handlers.ignored = listIgnored
+handlers.welcome = function()
+  if ns.UI and ns.UI.Welcome and ns.UI.Welcome.Show and ns.UI.Welcome.Show() then return end
+  for _, circle in ipairs({ "friends", "guild", "group", "everyone" }) do circleCommand(circle, "") end
+end
 handlers.trust = function(rest) trustCommand(rest, true) end
 handlers.untrust = function(rest) trustCommand(rest, false) end
 handlers.trusted = listTrusted
@@ -183,6 +289,7 @@ end
 handlers.status = function()
   local entries, players = ns.Ratings.Count(ns.db)
   ns.Print("%d ratings on %d players. Version %s, protocol %d.", entries, players, tostring(ns.version), ns.PROTOCOL_VERSION)
+  statusCircles()
   if ns.Comms and ns.Comms.Status then ns.Comms.Status() end
 end
 handlers.help = printUsage

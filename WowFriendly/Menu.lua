@@ -56,8 +56,15 @@ local function BuildMenu(rootDescription, key)
   if hasMine then
     sub:CreateButton(noteOnly and "Clear my note" or "Clear my rating", function() ns.Rate(key, 0) end)
   end
-  if ns.Ratings.Aggregate(ns.db, key) then
+  local rep = ns.ReputationFor(key)
+  if rep and (not rep.empty or rep.encounters) then
     sub:CreateButton("Show ratings in chat", function() ns.Who(key) end)
+  end
+  -- Muting a rater: what they say about others is dropped and hidden (never a friend's).
+  if ns.IsIgnored(key) then
+    sub:CreateButton("Stop ignoring this player's ratings", function() ns.SetIgnored(key, false) end)
+  else
+    sub:CreateButton("Ignore this player's ratings", function() ns.SetIgnored(key, true) end)
   end
 end
 

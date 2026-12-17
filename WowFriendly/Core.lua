@@ -2,7 +2,7 @@
 local ADDON_NAME, ns = ...
 
 ns.name = ADDON_NAME
-ns.DB_VERSION = 1
+ns.DB_VERSION = 2
 ns.PROTOCOL_VERSION = 1
 ns.PREFIX = "WOWFRIENDLY"
 ns.MEDIA = "Interface\\AddOns\\" .. ADDON_NAME .. "\\Media\\"
@@ -30,11 +30,24 @@ ns.defaults = {
   showOnTooltip = true,
   showAuthors = true,
   showNotes = true,
+  -- The four circles. Each is reciprocal: on means you send to it and listen to it.
+  shareFriends = true,     -- Battle.net friends and /wf trust characters (ratings, notes, relays)
+  shareGuild = false,      -- guild members: your own ratings and notes, theirs in return
+  shareGroup = false,      -- the group you are in: levels only, whispered between addon users
+  shareEveryone = false,   -- anyone you group with who also opted in: levels only, named
+  -- Which kinds of friend count for the Friends circle.
   syncBattleNet = true,
   syncTrusted = true,
-  shareGuild = false,
+  groupAlerts = true,      -- one chat line when a group member has a frown in any circle
+  promptAfterGroup = true, -- offer the "Rate your group" panel when a group ends
+  distrustFrowned = false, -- hide guild / group / everyone ratings from raters you frowned at
+  firstRunShown = false,   -- the sharing panel has been shown once
   debug = false,
 }
+
+-- Memory only, wiped when the group ends: what group members told us about each other.
+-- ns.session.group[target][author] = { r, t }
+ns.session = { group = {} }
 
 ---------------------------------------------------------------------------
 -- Secret-value guards (Midnight / Forever hide many values in instances)
@@ -172,13 +185,29 @@ local function initDB()
   db.ratings = db.ratings or {}
   db.friends = db.friends or {}
   db.peers = db.peers or {}
+  db.public = db.public or {}
+  db.encounters = db.encounters or {}
+  db.ignored = db.ignored or {}
   db.settings = db.settings or {}
   for k, v in pairs(ns.defaults) do
     if db.settings[k] == nil then db.settings[k] = v end
   end
-  -- Future schema upgrades go here, keyed on db.version.
   db.version = ns.DB_VERSION
   ns.db = db
+  -- Version 2: every stored rating names the circle it came through. Entries from
+  -- version 1 get "self" (ours) or "friend" (only friends fed the pool that far; guild
+  -- entries cannot be told apart any more). Needs our own name, which may not be
+  -- readable before PLAYER_LOGIN.
+  if not ns.AssignSources() then ns.OnLogin(ns.AssignSources) end
+  if ns.Public then ns.Public.Enforce(db) end
+end
+
+function ns.AssignSources()
+  if not ns.db then return false end
+  local me = ns.Identity and ns.Identity.SelfKey()
+  if not me then return false end
+  ns.Ratings.AssignSources(ns.db, function(author) return author == me end)
+  return true
 end
 
 ns.RegisterEvent("ADDON_LOADED", function(name)
@@ -288,6 +317,7 @@ function ns.Rate(key, value, note)
   end
 
   if ns.Comms and ns.Comms.Broadcast then ns.Comms.Broadcast(key, me, entry) end
+  if ns.Meet and ns.Meet.OnMyRatingChanged then ns.Meet.OnMyRatingChanged(key, entry) end
   ns.Fire("RATING_CHANGED", key)
   return true
 end
@@ -320,23 +350,122 @@ function ns.SetNote(key, note)
   local entry = ns.Ratings.SetNote(ns.db, key, me, clean, now())
   ns.Print("Noted %s: \"%s\"", key, entry.n)
   if ns.Comms and ns.Comms.Broadcast then ns.Comms.Broadcast(key, me, entry) end
+  if ns.Meet and ns.Meet.OnMyRatingChanged then ns.Meet.OnMyRatingChanged(key, entry) end
   ns.Fire("RATING_CHANGED", key)
   return true
 end
 
--- Describes a player's ratings in chat.
+-- Everything known about a player, by circle (see Reputation.lua).
+-- frowned: optional result of ns.Reputation.FrownedBy, when asking about many players.
+function ns.ReputationFor(key, frowned)
+  if not ns.db then return nil end
+  return ns.Reputation.For(ns.db, ns.session, key, {
+    me = ns.Identity.SelfKey(),
+    distrustFrowned = ns.db.settings.distrustFrowned,
+    frowned = frowned,
+  })
+end
+
+-- The names of everyone but the player who frowned, worst first within each circle,
+-- closest circle first: "Jaina Proudmoore, Thrall Doomhammer +2". Empty when nobody did.
+function ns.FrownAuthorsText(rep, max)
+  max = max or 3
+  local names, total = {}, 0
+  for _, circle in ipairs(rep and rep.list or {}) do
+    if circle.name ~= "you" then
+      for _, e in ipairs(circle.frowns) do
+        total = total + 1
+        if #names < max then names[#names + 1] = e.author end
+      end
+    end
+  end
+  if total == 0 then return "" end
+  local text = table.concat(names, ", ")
+  if total > #names then text = text .. " +" .. (total - #names) end
+  return text
+end
+
+-- "Grouped with you 3 times, last 1 Dec (The Nexus)", or nil.
+function ns.EncounterText(enc)
+  if type(enc) ~= "table" or type(enc.n) ~= "number" or enc.n < 1 then return nil end
+  local text = string.format("Grouped with you %s", enc.n == 1 and "once" or (enc.n .. " times"))
+  if type(enc.last) == "number" and date then
+    text = text .. string.format(", last %d %s", tonumber(date("%d", enc.last)), date("%b", enc.last))
+  end
+  if type(enc.where) == "string" and enc.where ~= "" then text = text .. " (" .. enc.where .. ")" end
+  return text
+end
+
+-- "<icons> Author: "note"" for one entry of a circle; note-only entries have no icon.
+function ns.EntryText(e, withNote)
+  local text = e.r == 0 and e.author or (ns.IconFor(e.r) .. " " .. e.author)
+  if e.via then text = text .. " (via " .. e.via .. ")" end
+  if withNote and e.n then text = text .. ": \"" .. e.n .. "\"" end
+  return text
+end
+
+-- Describes a player's ratings in chat: every circle, every author named, frowns first.
 function ns.Who(key)
   if not ns.db then return end
-  local agg = ns.Ratings.Aggregate(ns.db, key)
-  if not agg then
+  local rep = ns.ReputationFor(key)
+  local met = ns.EncounterText(rep.encounters)
+  if rep.empty then
     ns.Print("No ratings for %s.", key)
+    if met then ns.Print("  " .. met) end
     return
   end
-  ns.Print("%s: %s", key, ns.SummaryText(agg, "  "))
-  for _, e in ipairs(agg.entries) do
-    local line = e.r == 0 and ("  " .. e.author) or string.format("  %s %s", ns.IconFor(e.r), e.author)
-    if e.n then line = line .. string.format(": \"%s\"", e.n) end
-    line = line .. "  |cff888888" .. (date and date("%Y-%m-%d", e.t) or tostring(e.t)) .. "|r"
-    ns.Print(line)
+  ns.Print("%s: %s", key, ns.SummaryText(rep, "  "))
+  for _, circle in ipairs(rep.list) do
+    ns.Print("%s  %s", circle.label, ns.SummaryText(circle, "  "))
+    for _, e in ipairs(ns.Reputation.Ordered(circle)) do
+      local line = "  " .. ns.EntryText(e, true)
+      line = line .. "  |cff888888" .. (date and date("%Y-%m-%d", e.t) or tostring(e.t)) .. "|r"
+      ns.Print(line)
+    end
   end
+  if met then ns.Print(met) end
+end
+
+-- Mutes or unmutes a rater. Muting drops what they said from the Everyone circle and
+-- from the current group, and hides their guild ratings.
+function ns.SetIgnored(key, ignored)
+  if not ns.db then return false end
+  if ignored then
+    local me = ns.Identity.SelfKey()
+    if me and ns.Identity.Matches(key, me) then
+      ns.Print("You cannot ignore yourself.")
+      return false
+    end
+    ns.db.ignored[key] = true
+    local dropped = ns.Public.RemoveAuthor(ns.db, key)
+    for target, authors in pairs(ns.session.group) do
+      for author in pairs(authors) do
+        if ns.Identity.Matches(author, key) then
+          authors[author] = nil
+          dropped = dropped + 1
+        end
+      end
+      if next(authors) == nil then ns.session.group[target] = nil end
+    end
+    ns.Print("Ignoring ratings from %s (%d dropped).", key, dropped)
+  else
+    local found = false
+    for name in pairs(ns.db.ignored) do
+      if ns.Identity.Matches(name, key) then
+        ns.db.ignored[name] = nil
+        found = true
+      end
+    end
+    if not found then
+      ns.Print("%s was not ignored.", key)
+      return false
+    end
+    ns.Print("No longer ignoring ratings from %s.", key)
+  end
+  ns.Fire("RATING_CHANGED")
+  return true
+end
+
+function ns.IsIgnored(key)
+  return ns.db ~= nil and ns.Public.IsIgnored(ns.db, key)
 end

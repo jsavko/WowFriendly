@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: WowFriendly
-## Notes: Tag players with one or two smiles or frowns, see it on their tooltip, and share your ratings with trusted friends.
+## Notes: See what the people you trust say about a player, closest voice first: you, friends, guild, your group, everyone.
 ## Author: Simon
 ## Version: 0.3.0
 ## IconTexture: Interface\AddOns\WowFriendly\Media\smile
@@ -13,11 +13,19 @@ Libs\libs.xml
 Core.lua
 Identity.lua
 Ratings.lua
+Public.lua
+Reputation.lua
 Comms.lua
+Trust.lua
+Sync.lua
+Meet.lua
+Encounters.lua
 Tooltip.lua
 Menu.lua
 Commands.lua
 UI\Options.lua
 UI\Export.lua
 UI\List.lua
+UI\Group.lua
+UI\Welcome.lua
 Bindings.xml

@@ -39,6 +39,7 @@ read_globals = {
   "Ambiguate", "LE_REALM_RELATION_SAME", "GetServerTime", "GetTime", "GetBuildInfo", "GetCVar",
   "IsInGroup", "IsInRaid", "IsInGuild", "GetNumGroupMembers", "GetNumGuildMembers", "GetGuildRosterInfo",
   "LE_PARTY_CATEGORY_HOME", "LE_PARTY_CATEGORY_INSTANCE", "IsInInstance", "InCombatLockdown",
+  "IsShiftKeyDown", "GetInstanceInfo", "GetRealZoneText",
   "BNGetNumFriends", "BNGetInfo", "BNET_CLIENT_WOW", "WOW_PROJECT_ID", "WOW_PROJECT_CAMELOT",
   "BNSendGameData", "SendAddonMessage", "RegisterAddonMessagePrefix",
   -- Strings

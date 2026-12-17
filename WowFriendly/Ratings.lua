@@ -7,6 +7,12 @@
 --   t  : the author's server timestamp for this entry; last-writer-wins per (target, author)
 --   n  : optional note, at most MAX_NOTE characters
 --   rt : when this client first stored this version (local only, never shipped)
+--   src: the closest circle this entry reached us through (local only, never shipped):
+--        "self" (written here by the player), "friend" (a Battle.net friend or trusted
+--        character told us, their own or relayed) or "guild" (a guild member told us
+--        their own). Once set it is only ever raised (guild -> friend -> self), never
+--        lowered. Friends are sent "self" and "friend" entries; guild peers are sent
+--        "self" entries only. An entry without src is treated as "friend".
 local _, ns = ...
 
 local Ratings = {}
@@ -15,6 +21,21 @@ ns.Ratings = Ratings
 Ratings.MAX_NOTE = 100
 Ratings.MAX_FUTURE = 86400 -- entries stamped more than a day in the future are rejected
 Ratings.MAX_LEVEL = 2      -- ratings run from -MAX_LEVEL to MAX_LEVEL, skipping 0
+Ratings.SRC_RANK = { self = 3, friend = 2, guild = 1 }
+
+-- The higher-ranked of two sources; an unknown or missing source counts as "friend".
+local function closerSrc(a, b)
+  if not Ratings.SRC_RANK[a] then a = "friend" end
+  if not Ratings.SRC_RANK[b] then b = "friend" end
+  if Ratings.SRC_RANK[a] >= Ratings.SRC_RANK[b] then return a end
+  return b
+end
+
+function Ratings.SrcOf(e)
+  local src = type(e) == "table" and e.src or nil
+  if Ratings.SRC_RANK[src] then return src end
+  return "friend"
+end
 
 -- True for a live rating value (not a tombstone): 2, 1, -1 or -2.
 function Ratings.IsLevel(r)
@@ -112,7 +133,7 @@ function Ratings.Set(db, target, author, value, note, t)
   t = t or Ratings.now()
   local existing = Ratings.GetByAuthor(db, target, author)
   if existing and existing.t >= t then t = existing.t + 1 end
-  local entry = { r = value, t = t, n = Ratings.SanitizeNote(note), rt = Ratings.now() }
+  local entry = { r = value, t = t, n = Ratings.SanitizeNote(note), rt = Ratings.now(), src = "self" }
   bucket(db, target, true)[author] = entry
   return entry
 end
@@ -125,7 +146,7 @@ function Ratings.SetNote(db, target, author, note, t)
   t = t or Ratings.now()
   local existing = Ratings.GetByAuthor(db, target, author)
   if existing and existing.t >= t then t = existing.t + 1 end
-  local entry = { r = 0, t = t, n = clean, rt = Ratings.now() }
+  local entry = { r = 0, t = t, n = clean, rt = Ratings.now(), src = "self" }
   bucket(db, target, true)[author] = entry
   return entry
 end
@@ -135,18 +156,27 @@ function Ratings.Clear(db, target, author, t)
   t = t or Ratings.now()
   local existing = Ratings.GetByAuthor(db, target, author)
   if existing and existing.t >= t then t = existing.t + 1 end
-  local entry = { r = 0, t = t, rt = Ratings.now() }
+  local entry = { r = 0, t = t, rt = Ratings.now(), src = "self" }
   bucket(db, target, true)[author] = entry
   return entry
 end
 
 -- Merges a remote entry. Returns "added", "updated" or "skipped" (plus a reason when skipped).
-function Ratings.Merge(db, target, author, entry)
+-- src is the circle it arrived through ("self", "friend" or "guild"; default "friend").
+-- The stored entry keeps the closer of its old and new source, also when the incoming
+-- copy loses on time: hearing a known rating again from a closer circle raises its source.
+function Ratings.Merge(db, target, author, entry, src)
   local ok, clean = Ratings.ValidateEntry(entry)
   if not ok then return "skipped", clean end
+  if not Ratings.SRC_RANK[src] then src = "friend" end
   local existing = Ratings.GetByAuthor(db, target, author)
-  if existing and not Ratings.Wins(clean, existing) then return "skipped", "older" end
+  if existing then src = closerSrc(existing.src, src) end
+  if existing and not Ratings.Wins(clean, existing) then
+    existing.src = src
+    return "skipped", "older"
+  end
   clean.rt = Ratings.now()
+  clean.src = src
   bucket(db, target, true)[author] = clean
   return existing and "updated" or "added"
 end
@@ -184,15 +214,26 @@ function Ratings.Aggregate(db, target)
   return result
 end
 
+-- True when an entry may be sent to the given audience: "friend" gets what we wrote and
+-- what friends told us, "guild" gets only what we wrote, nil (local use) gets everything.
+local function allowedFor(e, audience)
+  if audience == nil then return true end
+  local src = Ratings.SrcOf(e)
+  if audience == "friend" then return src == "self" or src == "friend" end
+  if audience == "guild" then return src == "self" end
+  return false
+end
+
 -- Entries first stored locally at or after time t (uses rt so relayed data propagates
--- even when its author timestamp is old). Sorted oldest first.
-function Ratings.EntriesSince(db, t)
+-- even when its author timestamp is old), limited to what the audience may receive.
+-- Sorted oldest first.
+function Ratings.EntriesSince(db, t, audience)
   t = t or 0
   local list = {}
   for target, authors in pairs(db.ratings) do
     for author, e in pairs(authors) do
       local stamp = e.rt or e.t
-      if stamp >= t then
+      if stamp >= t and allowedFor(e, audience) then
         list[#list + 1] = { g = target, a = author, r = e.r, t = e.t, n = e.n, _rt = stamp }
       end
     end
@@ -206,12 +247,57 @@ function Ratings.EntriesSince(db, t)
   return list
 end
 
--- Everything, in a shippable form (no local receive times).
+-- My live ratings (level only: no notes, no note-only entries) of the given targets, as
+-- { g, r, t } with g being the name from the targets list. matches(a, b) decides whether a
+-- stored target is one of them (default: equal strings).
+function Ratings.OwnAbout(db, me, targets, matches)
+  local list = {}
+  if not me or type(targets) ~= "table" then return list end
+  for _, wanted in ipairs(targets) do
+    local best
+    local direct = db.ratings[wanted] and db.ratings[wanted][me]
+    if direct and Ratings.IsLevel(direct.r) then
+      best = direct
+    elseif matches then
+      for target, authors in pairs(db.ratings) do
+        local e = authors[me]
+        if e and Ratings.IsLevel(e.r) and matches(target, wanted) and (not best or e.t > best.t) then
+          best = e
+        end
+      end
+    end
+    if best then list[#list + 1] = { g = wanted, r = best.r, t = best.t } end
+  end
+  return list
+end
+
+-- My newest live ratings (level only) as { g, r, t }, newest first, at most limit.
+function Ratings.OwnNewest(db, me, limit)
+  local list = {}
+  if not me then return list end
+  for target, authors in pairs(db.ratings) do
+    local e = authors[me]
+    if e and Ratings.IsLevel(e.r) then list[#list + 1] = { g = target, r = e.r, t = e.t } end
+  end
+  table.sort(list, function(a, b)
+    if a.t ~= b.t then return a.t > b.t end
+    return a.g < b.g
+  end)
+  if limit then
+    for i = #list, limit + 1, -1 do list[i] = nil end
+  end
+  return list
+end
+
+-- What export shares, in a shippable form (no local receive times or sources): what we
+-- wrote and what friends told us. Ratings heard only from a guild member stay here.
 function Ratings.ToTable(db)
   local out = { v = ns.PROTOCOL_VERSION or 1, e = {} }
   for target, authors in pairs(db.ratings) do
     for author, e in pairs(authors) do
-      out.e[#out.e + 1] = { g = target, a = author, r = e.r, t = e.t, n = e.n }
+      if allowedFor(e, "friend") then
+        out.e[#out.e + 1] = { g = target, a = author, r = e.r, t = e.t, n = e.n }
+      end
     end
   end
   table.sort(out.e, function(a, b)
@@ -222,8 +308,9 @@ function Ratings.ToTable(db)
 end
 
 -- Merges a table produced by ToTable (or received over the wire). isValidKey filters
--- names; skipTarget drops entries about a given player (yourself). Returns counts.
-function Ratings.FromTable(db, tbl, isValidKey, skipTarget)
+-- names; skipTarget drops entries about a given player (yourself); srcOf(author) names
+-- the source to store each entry under (default "friend"). Returns counts.
+function Ratings.FromTable(db, tbl, isValidKey, skipTarget, srcOf)
   local added, updated, skipped = 0, 0, 0
   if type(tbl) ~= "table" or type(tbl.e) ~= "table" then return 0, 0, 0 end
   for _, e in ipairs(tbl.e) do
@@ -233,13 +320,28 @@ function Ratings.FromTable(db, tbl, isValidKey, skipTarget)
       or (skipTarget and target == skipTarget) then
       skipped = skipped + 1
     else
-      local result = Ratings.Merge(db, target, author, e)
+      local result = Ratings.Merge(db, target, author, e, srcOf and srcOf(author) or nil)
       if result == "added" then added = added + 1
       elseif result == "updated" then updated = updated + 1
       else skipped = skipped + 1 end
     end
   end
   return added, updated, skipped
+end
+
+-- Gives every entry without a source one: "self" when isMe(author), else "friend".
+-- Returns the number of entries changed.
+function Ratings.AssignSources(db, isMe)
+  local changed = 0
+  for _, authors in pairs(db.ratings) do
+    for author, e in pairs(authors) do
+      if type(e) == "table" and not Ratings.SRC_RANK[e.src] then
+        e.src = (isMe and isMe(author)) and "self" or "friend"
+        changed = changed + 1
+      end
+    end
+  end
+  return changed
 end
 
 -- Number of live (target, author) entries (ratings and note-only entries), and the
@@ -255,6 +357,20 @@ function Ratings.Count(db)
     entries = entries + live
   end
   return entries, players
+end
+
+-- Live entries per source: { self = n, friend = n, guild = n }.
+function Ratings.CountBySrc(db)
+  local counts = { self = 0, friend = 0, guild = 0 }
+  for _, authors in pairs(db.ratings) do
+    for _, e in pairs(authors) do
+      if Ratings.IsLive(e) then
+        local src = Ratings.SrcOf(e)
+        counts[src] = counts[src] + 1
+      end
+    end
+  end
+  return counts
 end
 
 -- Sorted list of targets that have at least one live entry (rating or note).

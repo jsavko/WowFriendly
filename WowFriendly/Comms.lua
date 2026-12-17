@@ -1,19 +1,27 @@
--- WowFriendly: peer-to-peer sync over addon channels and Battle.net game data.
+-- WowFriendly: transport. Encoding, the lockdown-aware send queue, send primitives and
+-- the dispatch of incoming addon and Battle.net messages. Who a sender is to us lives in
+-- Trust.lua; what the messages mean lives in Sync.lua (friends and guild) and Meet.lua
+-- (group and everyone).
 --
--- Protocol (all tables, LibSerialize -> Deflate -> addon-channel encoding):
---   H  hello   { m="H", v=protocol, c=ratingCount, k=myKey }
---   S  since   { m="S", t=lastSyncTime, k=myKey }      "send me what you stored since t"
---   D  delta   { m="D", e={ {g,a,r,t,n}, ... }, k=myKey }
---   R  rate    { m="R", e={g,a,r,t,n}, k=myKey }        a single live rating
--- Entries are merged last-writer-wins per (target g, author a); r runs from -2 (two
--- frowns) to 2 (two smiles). r = 0 with a note n is a note-only entry (a note about a
--- player the author has not rated); r = 0 without a note is the tombstone a clear
--- travels as. Only trusted senders are accepted: Battle.net friends, the explicit
--- trusted list, and guild members when guild sharing is on.
+-- Every message is a table: LibSerialize -> Deflate -> addon-channel encoding.
+--   H  hello     { m="H", v=protocol, c=ratingCount, k=myKey, f=flags }
+--                f: 1 = my Group circle is on, 2 = my Everyone circle is on. A hello
+--                without f comes from 0.3.0 or older, which does not understand O.
+--   S  since     { m="S", t=lastSyncTime, k=myKey }      "send me what you stored since t"
+--   D  delta     { m="D", e={ {g,a,r,t,n}, ... }, k=myKey }
+--   R  rate      { m="R", e={g,a,r,t,n}, k=myKey }        a single live rating
+--   O  opinions  { m="O", e={ {g,r,t,p}, ... }, k=myKey } the sender's own ratings: no
+--                author (the author is whoever the game server names as the sender) and
+--                no note. p = 1: shared with Everyone, the receiver may keep it; without
+--                p it is for the current group only. A friend may add a = author to pass
+--                on a public rating they heard first-hand.
+-- g = target, a = author, r = -2 (two frowns) to 2 (two smiles). In D and R, r = 0 with
+-- a note n is a note-only entry and r = 0 without one is the tombstone of a clear; in O,
+-- r = 0 withdraws the rating.
 local _, ns = ...
 
-local Comms, Trust = {}, {}
-ns.Comms, ns.Trust = Comms, Trust
+local Comms = {}
+ns.Comms = Comms
 
 local AceComm = LibStub and LibStub("AceComm-3.0", true)
 local LibSerialize = LibStub and LibStub("LibSerialize", true)
@@ -23,15 +31,8 @@ local CTL = ChatThrottleLib
 local PREFIX = ns.PREFIX
 local PROTOCOL = ns.PROTOCOL_VERSION
 local MAX_BN_BYTES = 255          -- ChatThrottleLib:BNSendGameData limit
-local DELTA_CHUNK = 40            -- entries per DELTA message on addon channels
-local MAX_DELTA_ENTRIES = 500     -- entries accepted per DELTA from a trusted friend
-local GUILD_DELTA_CAP = 50        -- entries accepted per DELTA from a guild-only sender
-local HELLO_REPLY_INTERVAL = 60   -- seconds between replies to the same peer's HELLO
-local HELLO_TARGET_INTERVAL = 120 -- seconds between HELLOs to the same channel/target
-local SINCE_OVERLAP = 60          -- re-request this much history to cover clock skew
+local DELTA_CHUNK = 40            -- entries per DELTA / OPINIONS message on addon channels
 local QUEUE_MAX = 200
-local HELLO_TTL = 120             -- queued HELLOs older than this are dropped
-local PEER_TTL = 3600             -- seconds after which a silent peer is forgotten
 local EXPORT_PREFIX = "WF1:"
 
 local available = (AceComm and LibSerialize and LibDeflate and CTL) and true or false
@@ -52,8 +53,6 @@ local function mono()
   return now()
 end
 local function myKey() return ns.Identity.SelfKey() end
-local function settings() return ns.db and ns.db.settings or ns.defaults end
-
 function Comms.Available() return available end
 
 ---------------------------------------------------------------------------
@@ -204,17 +203,18 @@ local function SendEntryBN(route, entry, prio)
   return false
 end
 
-local function SendDelta(route, entries, prio)
-  if #entries == 0 then
-    return SendTable(route, { m = "D", e = {}, k = myKey() }, prio)
-  end
+-- Sends a list of entries as messages of kind m ("D" or "O"), split to fit the route:
+-- Battle.net messages are packed up to 255 bytes, addon channels carry DELTA_CHUNK
+-- entries each. An entry too big for Battle.net on its own goes out as a shortened R
+-- (kind D) or is skipped (kind O, which has nothing to shorten).
+local function SendList(route, m, entries, prio)
   if route.via == "BN" then
     local i = 1
     while i <= #entries do
       local chunk, text, j = {}, nil, i
       while j <= #entries do
         chunk[#chunk + 1] = entries[j]
-        local attempt = Comms.Encode({ m = "D", e = chunk, k = myKey() })
+        local attempt = Comms.Encode({ m = m, e = chunk, k = myKey() })
         if attempt and #attempt + 1 <= MAX_BN_BYTES then
           text = attempt
           j = j + 1
@@ -224,7 +224,7 @@ local function SendDelta(route, entries, prio)
         end
       end
       if #chunk == 0 then
-        SendEntryBN(route, entries[i], prio)
+        if m == "D" then SendEntryBN(route, entries[i], prio) end
         i = i + 1
       else
         SendBN(text, route.target, prio)
@@ -235,228 +235,36 @@ local function SendDelta(route, entries, prio)
   end
   for i = 1, #entries, DELTA_CHUNK do
     local chunk = {}
-    for j = i, math.min(i + DELTA_CHUNK - 1, #entries) do chunk[#chunk + 1] = copyEntry(entries[j]) end
-    SendTable(route, { m = "D", e = chunk, k = myKey() }, prio)
+    for j = i, math.min(i + DELTA_CHUNK - 1, #entries) do chunk[#chunk + 1] = entries[j] end
+    SendTable(route, { m = m, e = chunk, k = myKey() }, prio)
   end
   return true
 end
 
----------------------------------------------------------------------------
--- Peers and trust
----------------------------------------------------------------------------
-
-local peers = {}        -- peerKey -> { key, route, trust, lastSeen (mono) }
-local helloReplyAt = {} -- peerKey -> mono time we last answered their HELLO
-local helloSentAt = {}  -- target id -> mono time we last sent a HELLO there
-local sinceSentAt = {}  -- peerKey -> server time we last asked them for a delta
-local guildPeers = {}   -- senderKey -> true when they HELLO'd us on the guild channel this session
-local guildRoster = {}  -- key -> true, refreshed on GUILD_ROSTER_UPDATE
-
-local function RefreshGuildRoster()
-  guildRoster = {}
-  if not (IsInGuild and GetNumGuildMembers and GetGuildRosterInfo) then return end
-  if not ns.SafeCall("boolean", IsInGuild) then return end
-  local total = ns.SafeCall("number", GetNumGuildMembers)
-  if not total then return end
-  for i = 1, total do
-    local ok, name = pcall(GetGuildRosterInfo, i)
-    if ok then
-      local key = ns.Identity.KeyFromSender(ns.Readable(name, "string"))
-      if key then guildRoster[key] = true end
-    end
+local function SendDelta(route, entries, prio)
+  if #entries == 0 then
+    return SendTable(route, { m = "D", e = {}, k = myKey() }, prio)
   end
+  local copies = {}
+  for i, e in ipairs(entries) do copies[i] = copyEntry(e) end
+  return SendList(route, "D", copies, prio)
 end
 
-local function IsGuildMember(senderKey)
-  return ns.Identity.FindMatch(guildRoster, senderKey) ~= nil
-end
-
--- Returns "bnet", "friend" or "guild" when the sender may feed our pool, else nil.
-function Trust.Classify(ctx)
-  local s = settings()
-  if ctx.via == "BN" then
-    -- Battle.net game data can only arrive from one of our Battle.net friends' game accounts.
-    if s.syncBattleNet then return "bnet" end
-    return nil
-  end
-  if not ctx.senderKey then return nil end
-  if s.syncTrusted and ns.db and ns.Identity.FindMatch(ns.db.friends, ctx.senderKey) then return "friend" end
-  if s.shareGuild then
-    if ctx.distribution == "GUILD" then return "guild" end
-    if guildPeers[ctx.senderKey] then return "guild" end
-    if IsGuildMember(ctx.senderKey) then return "guild" end
-  end
-  return nil
-end
-
-function Trust.IsTrustedSender(senderKey, distribution, gameAccountID)
-  return Trust.Classify({
-    via = gameAccountID and "BN" or "ADDON",
-    senderKey = senderKey,
-    distribution = distribution,
-    sender = gameAccountID or senderKey,
-  }) ~= nil
-end
-
-local function RouteFor(ctx)
-  if ctx.via == "BN" then return { via = "BN", target = ctx.sender } end
-  return { via = "ADDON", dist = "WHISPER", target = ctx.sender }
-end
-
-local function RememberPeer(ctx)
-  local p = peers[ctx.peerKey] or {}
-  p.key = ctx.peerKey
-  p.route = ctx.route
-  p.trust = ctx.trust
-  p.lastSeen = mono()
-  peers[ctx.peerKey] = p
-  if ns.db then
-    local saved = ns.db.peers[ctx.peerKey] or {}
-    saved.lastSeen = now()
-    saved.trust = ctx.trust
-    ns.db.peers[ctx.peerKey] = saved
-  end
-end
-
-local function PrunePeers()
-  local t = mono()
-  for key, p in pairs(peers) do
-    if t - p.lastSeen > PEER_TTL then peers[key] = nil end
-  end
-end
+Comms.MAX_BN_BYTES = MAX_BN_BYTES
+Comms.SendAddon = SendAddon
+Comms.SendBN = SendBN
+Comms.SendTable = SendTable
+Comms.SendEntryBN = SendEntryBN
+Comms.SendList = SendList
+Comms.SendDelta = SendDelta
 
 ---------------------------------------------------------------------------
--- Message handling
+-- Incoming dispatch
 ---------------------------------------------------------------------------
 
-local function HelloPayload()
-  local count = ns.Ratings.Count(ns.db)
-  return { m = "H", v = PROTOCOL, c = count, k = myKey() }
-end
-
-local function SendSince(peerKey, route)
-  local saved = ns.db.peers[peerKey]
-  local since = ((saved and saved.lastSync) or 0) - SINCE_OVERLAP
-  if since < 0 then since = 0 end
-  sinceSentAt[peerKey] = now()
-  SendTable(route, { m = "S", t = since, k = myKey() }, "NORMAL", HELLO_TTL)
-end
-
--- Merges a list of wire entries; drops anything about us or claiming to be from us.
-local function MergeEntries(list, ctx, cap)
-  local me = myKey()
-  local added, updated, skipped = 0, 0, 0
-  for i, e in ipairs(list) do
-    if i > cap then
-      skipped = skipped + (#list - cap)
-      ns.Debug("comms: capped delta from %s at %d entries", tostring(ctx.peerKey), cap)
-      break
-    end
-    local target = type(e) == "table" and ns.Identity.KeyFromSender(e.g) or nil
-    local author = type(e) == "table" and ns.Identity.KeyFromSender(e.a) or nil
-    if not target or not author
-      or (me and (ns.Identity.Matches(target, me) or ns.Identity.Matches(author, me))) then
-      skipped = skipped + 1
-    else
-      local result = ns.Ratings.Merge(ns.db, target, author, e)
-      if result == "added" then added = added + 1
-      elseif result == "updated" then updated = updated + 1
-      else skipped = skipped + 1 end
-    end
-  end
-  return added, updated, skipped
-end
-
-local function OnHello(msg, ctx)
-  if msg.v ~= PROTOCOL then
-    ns.Debug("comms: %s speaks protocol %s, we speak %d", tostring(ctx.peerKey), tostring(msg.v), PROTOCOL)
-    return
-  end
-  local t = mono()
-  local last = helloReplyAt[ctx.peerKey]
-  if last and t - last < HELLO_REPLY_INTERVAL then return end
-  helloReplyAt[ctx.peerKey] = t
-  if ctx.via == "ADDON" and ctx.distribution == "GUILD" then guildPeers[ctx.senderKey] = true end
-  ns.Debug("comms: hello from %s (%s, %s ratings)", tostring(ctx.peerKey), ctx.trust, tostring(msg.c))
-  SendSince(ctx.peerKey, ctx.route)
-end
-
-local function OnSince(msg, ctx)
-  local t = tonumber(msg.t) or 0
-  if t < 0 then t = 0 end
-  local entries = ns.Ratings.EntriesSince(ns.db, t)
-  local filtered = {}
-  for _, e in ipairs(entries) do
-    -- Do not tell people what others said about them.
-    if not ns.Identity.Matches(e.g, ctx.peerKey) and not (ctx.senderKey and ns.Identity.Matches(e.g, ctx.senderKey)) then
-      filtered[#filtered + 1] = e
-    end
-  end
-  ns.Debug("comms: %s asked for changes since %d; sending %d", tostring(ctx.peerKey), t, #filtered)
-  SendDelta(ctx.route, filtered, "BULK")
-  -- Make the exchange symmetric: ask them too, unless we did so a moment ago.
-  local lastAsk = sinceSentAt[ctx.peerKey]
-  if not lastAsk or now() - lastAsk > HELLO_REPLY_INTERVAL then
-    SendSince(ctx.peerKey, ctx.route)
-  end
-end
-
-local function OnDelta(msg, ctx)
-  if type(msg.e) ~= "table" then return end
-  local cap = ctx.trust == "guild" and GUILD_DELTA_CAP or MAX_DELTA_ENTRIES
-  local added, updated, skipped = MergeEntries(msg.e, ctx, cap)
-  local saved = ns.db.peers[ctx.peerKey] or {}
-  saved.lastSync = sinceSentAt[ctx.peerKey] or now()
-  ns.db.peers[ctx.peerKey] = saved
-  ns.Debug("comms: delta from %s: %d added, %d updated, %d skipped", tostring(ctx.peerKey), added, updated, skipped)
-  if added + updated > 0 then
-    ns.Print("Received %d new and %d updated ratings from %s.", added, updated, ctx.peerKey)
-    ns.Fire("RATING_CHANGED")
-  end
-end
-
-local function OnRate(msg, ctx)
-  if type(msg.e) ~= "table" then return end
-  local added, updated = MergeEntries({ msg.e }, ctx, 1)
-  if added + updated > 0 then
-    local e = msg.e
-    local target = ns.Identity.KeyFromSender(e.g)
-    local author = ns.Identity.KeyFromSender(e.a)
-    local note = type(e.n) == "string" and ns.Ratings.SanitizeNote(e.n)
-    if e.r == 0 and note then
-      ns.Print("%s noted %s: \"%s\"", author, target, note)
-    elseif e.r == 0 then
-      ns.Print("%s cleared their rating of %s.", author, target)
-    else
-      local what = ns.LevelText(e.r)
-      ns.Print("%s rated %s as %s%s", author, target, what, note and (": \"" .. note .. "\"") or ".")
-    end
-    ns.Fire("RATING_CHANGED", target)
-  end
-end
-
-local handlers = { H = OnHello, S = OnSince, D = OnDelta, R = OnRate }
-
-local function HandleMessage(msg, ctx)
-  if type(msg.m) ~= "string" or not handlers[msg.m] then return end
-  local trust = Trust.Classify(ctx)
-  if not trust then
-    ns.Debug("comms: dropped %s from untrusted %s", msg.m, tostring(ctx.senderKey or ctx.sender))
-    return
-  end
-  ctx.trust = trust
-  -- Peer identity: the transport sender decides trust; the claimed key only refines the label.
-  local claimed = type(msg.k) == "string" and ns.Identity.KeyFromSender(msg.k) or nil
-  local peerKey = ctx.senderKey
-  if ctx.via == "BN" then
-    peerKey = claimed or ("BattleNet#" .. tostring(ctx.sender))
-  elseif claimed and ns.Identity.Matches(claimed, ctx.senderKey) and ns.Identity.HasSurname(claimed) then
-    peerKey = claimed
-  end
-  ctx.peerKey = peerKey
-  ctx.route = RouteFor(ctx)
-  RememberPeer(ctx)
-  handlers[msg.m](msg, ctx)
+-- Sync.lua installs the handler: Comms.handler(msg, ctx).
+local function Dispatch(msg, ctx)
+  if Comms.handler then Comms.handler(msg, ctx) end
 end
 
 local function OnAddonMessage(prefix, text, distribution, sender)
@@ -474,7 +282,7 @@ local function OnAddonMessage(prefix, text, distribution, sender)
     ns.Debug("comms: undecodable message from %s (%s)", sender, tostring(err))
     return
   end
-  HandleMessage(msg, { via = "ADDON", distribution = distribution, sender = sender, senderKey = senderKey })
+  Dispatch(msg, { via = "ADDON", distribution = distribution, sender = sender, senderKey = senderKey })
 end
 
 local function OnBNMessage(prefix, text, _, gameAccountID)
@@ -492,174 +300,18 @@ local function OnBNMessage(prefix, text, _, gameAccountID)
     ns.Debug("comms: undecodable Battle.net message from #%d (%s)", gameAccountID, tostring(err))
     return
   end
-  HandleMessage(msg, { via = "BN", sender = gameAccountID })
+  Dispatch(msg, { via = "BN", sender = gameAccountID })
 end
 
----------------------------------------------------------------------------
--- Outbound: hellos and live ratings
----------------------------------------------------------------------------
-
-local function ShouldHello(targetId, force)
-  local t = mono()
-  local last = helloSentAt[targetId]
-  if not force and last and t - last < HELLO_TARGET_INTERVAL then return false end
-  helloSentAt[targetId] = t
-  return true
-end
-
-function Comms.HelloGroup(force)
-  if not available or not ns.db then return end
-  if not IsInGroup then return end
-  local inGroup = ns.SafeCall("boolean", IsInGroup, LE_PARTY_CATEGORY_HOME)
-  if not inGroup then return end
-  local inRaid = IsInRaid and ns.SafeCall("boolean", IsInRaid, LE_PARTY_CATEGORY_HOME)
-  local dist = inRaid and "RAID" or "PARTY"
-  if not ShouldHello("group:" .. dist, force) then return end
-  local text = Comms.Encode(HelloPayload())
-  if text then SendAddon(text, dist, nil, "NORMAL", HELLO_TTL) end
-end
-
-function Comms.HelloGuild(force)
-  if not available or not ns.db or not settings().shareGuild then return end
-  if not (IsInGuild and ns.SafeCall("boolean", IsInGuild)) then return end
-  if not ShouldHello("guild", force) then return end
-  local text = Comms.Encode(HelloPayload())
-  if text then SendAddon(text, "GUILD", nil, "NORMAL", HELLO_TTL) end
-end
-
--- Whispers trusted characters. Addon whispers to offline players fail silently. A key
--- with a surname is also tried as first name only, since the server form is unverified.
-function Comms.HelloFriends(force)
-  if not available or not ns.db or not settings().syncTrusted then return end
-  local text = Comms.Encode(HelloPayload())
-  if not text then return end
-  for name, enabled in pairs(ns.db.friends) do
-    if enabled then
-      if ShouldHello("w:" .. name, force) then SendAddon(text, "WHISPER", name, "NORMAL", HELLO_TTL) end
-      local first = ns.Identity.FirstName(name)
-      if first and first ~= name and ShouldHello("w:" .. first, force) then
-        SendAddon(text, "WHISPER", first, "NORMAL", HELLO_TTL)
-      end
-    end
-  end
-end
-
--- Calls fn(gameAccountID, info) for every Battle.net friend online in a WoW client of our project.
-local function ForEachOnlineWoWFriend(fn)
-  if not (BNGetNumFriends and C_BattleNet) then return end
-  local total = ns.SafeCall("number", BNGetNumFriends)
-  if not total then return end
-  local wowClient = BNET_CLIENT_WOW or "WoW"
-  for i = 1, total do
-    local numAccounts = 1
-    if C_BattleNet.GetFriendNumGameAccounts then
-      numAccounts = ns.SafeCall("number", C_BattleNet.GetFriendNumGameAccounts, i) or 1
-    end
-    for j = 1, numAccounts do
-      local info
-      if C_BattleNet.GetFriendGameAccountInfo then
-        info = ns.SafeCall("table", C_BattleNet.GetFriendGameAccountInfo, i, j)
-      elseif j == 1 and C_BattleNet.GetFriendAccountInfo then
-        local account = ns.SafeCall("table", C_BattleNet.GetFriendAccountInfo, i)
-        info = account and ns.Readable(account.gameAccountInfo, "table") or nil
-      end
-      if info then
-        local client = ns.Readable(info.clientProgram, "string")
-        local online = ns.Readable(info.isOnline, "boolean")
-        local id = ns.Readable(info.gameAccountID, "number")
-        local project = ns.Readable(info.wowProjectID, "number")
-        if id and online and client == wowClient and (project == nil or WOW_PROJECT_ID == nil or project == WOW_PROJECT_ID) then
-          fn(id, info)
-        end
-      end
-    end
-  end
-end
-
-function Comms.HelloBattleNet(force)
-  if not available or not ns.db or not settings().syncBattleNet then return end
-  local text = Comms.Encode(HelloPayload())
-  if not text then return end
-  ForEachOnlineWoWFriend(function(id)
-    if ShouldHello("bn:" .. id, force) then SendBN(text, id, "NORMAL", HELLO_TTL) end
-  end)
-end
-
-function Comms.SyncNow(force)
-  if not available or not ns.db then return end
-  Comms.HelloGroup(force)
-  Comms.HelloGuild(force)
-  Comms.HelloFriends(force)
-  Comms.HelloBattleNet(force)
-end
-
--- Pushes a rating we just made to every reachable trusted peer.
-function Comms.Broadcast(target, author, entry)
-  if not available or not ns.db or not entry then return end
-  local payload = { g = target, a = author, r = entry.r, t = entry.t, n = entry.n }
-  local sentGuild = false
-  if settings().shareGuild and IsInGuild and ns.SafeCall("boolean", IsInGuild) then
-    local text = Comms.Encode({ m = "R", e = payload, k = myKey() })
-    if text then
-      SendAddon(text, "GUILD", nil, "NORMAL")
-      sentGuild = true
-    end
-  end
-  local t = mono()
-  for peerKey, p in pairs(peers) do
-    if t - p.lastSeen <= PEER_TTL and not ns.Identity.Matches(peerKey, target) then
-      if p.trust == "guild" and sentGuild then
-        -- already covered by the guild broadcast
-      elseif p.route.via == "BN" then
-        SendEntryBN(p.route, payload, "NORMAL")
-      else
-        SendTable(p.route, { m = "R", e = payload, k = myKey() }, "NORMAL")
-      end
-    end
-  end
-end
-
-function Comms.Status()
-  if not available then
-    ns.Print("Sharing is unavailable (missing library).")
-    return
-  end
-  ns.Print("Messaging %s, %d queued.", Comms.CanSend() and "allowed" or "locked down", #queue)
-  local count = 0
-  local t = mono()
-  for key, p in pairs(peers) do
-    count = count + 1
-    local saved = ns.db.peers[key]
-    local lastSync = saved and saved.lastSync and date and date("%Y-%m-%d %H:%M", saved.lastSync) or "never"
-    ns.Print("  %s via %s (%s), seen %ds ago, synced %s", key, p.route.via == "BN" and "Battle.net" or p.route.dist, p.trust, math.floor(t - p.lastSeen), lastSync)
-  end
-  if count == 0 then ns.Print("  No peers seen this session. /wf sync to say hello.") end
-end
-
----------------------------------------------------------------------------
--- Scheduling and events
----------------------------------------------------------------------------
-
-local pending = {}
-local function Schedule(what, delay)
-  if pending[what] then return end
-  pending[what] = true
+local drainPending = false
+local function ScheduleDrain()
+  if drainPending then return end
+  drainPending = true
   local function run()
-    pending[what] = nil
-    if what == "all" then Comms.SyncNow(false)
-    elseif what == "group" then Comms.HelloGroup(false)
-    elseif what == "guild" then Comms.HelloGuild(false)
-    elseif what == "bnet" then Comms.HelloBattleNet(false)
-    elseif what == "drain" then Comms.Drain() end
+    drainPending = false
+    Comms.Drain()
   end
-  if C_Timer and C_Timer.After then C_Timer.After(delay, run) else run() end
-end
-
-function Comms.OnGuildSharingChanged(enabled)
-  if enabled then
-    RefreshGuildRoster()
-    Comms.HelloGuild(true)
-  end
+  if C_Timer and C_Timer.After then C_Timer.After(1, run) else run() end
 end
 
 ns.OnInit(function()
@@ -672,37 +324,26 @@ ns.OnInit(function()
     pcall(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX)
   end
   ns.RegisterEvent("BN_CHAT_MSG_ADDON", OnBNMessage)
-  ns.RegisterEvent("PLAYER_ENTERING_WORLD", function(isLogin, isReload)
-    if isLogin or isReload then
-      RefreshGuildRoster()
-      Schedule("all", 5)
-    end
+  ns.RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED", function()
+    ScheduleDrain()
+    ns.Fire("RESTRICTIONS_CHANGED")
   end)
-  ns.RegisterEvent("GROUP_ROSTER_UPDATE", function() Schedule("group", 3) end)
-  ns.RegisterEvent("GUILD_ROSTER_UPDATE", function()
-    if settings().shareGuild then
-      RefreshGuildRoster()
-      Schedule("guild", 10)
-    end
+  ns.RegisterEvent("PLAYER_REGEN_ENABLED", function()
+    ScheduleDrain()
+    ns.Fire("RESTRICTIONS_CHANGED")
   end)
-  ns.RegisterEvent("BN_FRIEND_INFO_CHANGED", function() Schedule("bnet", 5) end)
-  ns.RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED", function() Schedule("drain", 1) end)
-  ns.RegisterEvent("PLAYER_REGEN_ENABLED", function() Schedule("drain", 1) end)
   if C_Timer and C_Timer.NewTicker then
     C_Timer.NewTicker(30, function()
       Comms.Drain()
-      PrunePeers()
+      if ns.Trust and ns.Trust.PrunePeers then ns.Trust.PrunePeers() end
     end)
   end
 end)
 
--- Exposed for tests.
+-- Exposed for tests. Sync.lua adds MergeEntries, HandleMessage and peers.
 Comms._internal = {
-  MergeEntries = MergeEntries,
-  HandleMessage = HandleMessage,
   OnAddonMessage = OnAddonMessage,
   OnBNMessage = OnBNMessage,
-  peers = function() return peers end,
   queue = function() return queue end,
   SendDelta = SendDelta,
   SendEntryBN = SendEntryBN,

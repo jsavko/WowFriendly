@@ -122,7 +122,9 @@ function Export.DoImport(text)
   -- Imports are a deliberate action, so entries you authored yourself are allowed back in
   -- (handy after a reinstall); entries about you are still ignored.
   local me = ns.Identity.SelfKey()
-  local added, updated, skipped = ns.Ratings.FromTable(ns.db, tbl, ns.Identity.IsValidKey, me)
+  local added, updated, skipped = ns.Ratings.FromTable(ns.db, tbl, ns.Identity.IsValidKey, me, function(author)
+    return (me and ns.Identity.Matches(author, me)) and "self" or "friend"
+  end)
   ns.Print("Import finished: %d added, %d updated, %d skipped.", added, updated, skipped)
   if added + updated > 0 then ns.Fire("RATING_CHANGED") end
   if frame then frame:Hide() end
