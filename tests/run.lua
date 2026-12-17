@@ -191,6 +191,13 @@ local function deliver(msg)
         as(c, function() c.commHandler(msg.prefix, msg.text, msg.dist, sender) end)
       end
     end
+  elseif msg.dist == "CHANNEL" then
+    -- A chat channel reaches everyone who joined it, the sender included.
+    if network.channelCarriesAddon then
+      for _, c in pairs(network.clients) do
+        if c.channel then as(c, function() c.commHandler(msg.prefix, msg.text, "CHANNEL", sender) end) end
+      end
+    end
   elseif msg.dist == "GUILD" then
     for _, c in pairs(network.clients) do
       if c.guild and c.guild == msg.from.guild then
@@ -211,7 +218,7 @@ local function flush(limit)
   return n
 end
 
-local MODULES = { "Core", "Identity", "Ratings", "Public", "Reputation", "Comms", "Trust", "Sync", "Meet", "Encounters", "Commands" }
+local MODULES = { "Core", "Identity", "Ratings", "Public", "Reputation", "Comms", "Trust", "Sync", "Meet", "Channel", "Spike", "Encounters", "Commands" }
 local function NewClient(name, surname, opts)
   opts = opts or {}
   local client = { name = name, surname = surname, key = name .. " " .. surname, bnID = opts.bnID, bnFriends = opts.bnFriends or {}, party = opts.party, guild = opts.guild }
@@ -2226,6 +2233,207 @@ do
 
   CreateFrame = realCreateFrame
   UIParent, Settings, StaticPopup_Show = nil, nil, nil
+  flush()
+end
+
+---------------------------------------------------------------------------
+-- Optional public channel, and the /wf spike self-test
+---------------------------------------------------------------------------
+section("Public channel")
+do
+  reset()
+  network.channelCarriesAddon = true
+  JoinTemporaryChannel = function() network.current.channel = true end
+  LeaveChannelByName = function() network.current.channel = nil end
+  GetChannelName = function() return network.current.channel and 5 or 0 end
+  local function onChannel(to, from, tbl) inject(to, from, tbl, "CHANNEL") end
+  local function sentBy(client, m)
+    local n = 0
+    eachLogged(function(msg, tbl) if msg.from == client and msg.dist == "CHANNEL" and tbl.m == m then n = n + 1 end end)
+    return n
+  end
+
+  local A = NewClient("Xavier", "Stranger", {})
+  local B = NewClient("Yolanda", "Unknown", {})
+  local C = NewClient("Tobias", "Target", {})
+  eq(as(A, A.ns.Channel.State), "not joined", "the channel is not joined while Everyone is off")
+  as(A, A.ns.Rate, "Before Joining", 1)
+  flush()
+  eq(#network.log, 0, "and nothing is broadcast")
+  for _, c in ipairs({ A, B, C }) do as(c, c.ns.Sync.SetCircle, "everyone", true) end
+  eq(as(A, A.ns.Channel.State), "joined", "turning Everyone on joins the channel")
+  flush()
+  eq(as(A, A.ns.Channel.State), "working", "its own echo marks the channel as working")
+  eq(sentBy(A, "Q"), 1, "one empty query is the probe")
+
+  -- a rating level change is broadcast once, level only
+  network.log = {}
+  as(A, A.ns.Rate, "Far Away", -2, "a private note")
+  flush()
+  local e = B.db.public["Far Away"] and B.db.public["Far Away"][A.key]
+  ok(e and e.r == -2 and e.n == nil and e.via == nil, "a listener stores the rating under the sender's full name, first-hand, without the note")
+  ok(C.db.public["Far Away"] and A.db.public["Far Away"] == nil, "everyone on the channel hears it; the sender does not store its own echo")
+  local clean = true
+  eachLogged(function(msg, tbl)
+    if msg.dist == "CHANNEL" and tbl.m == "O" then
+      for _, entry in ipairs(tbl.e) do if entry.n ~= nil or entry.a ~= nil then clean = false end end
+    end
+  end)
+  ok(clean, "channel opinions carry neither note nor author")
+  eq(#network.pending, 0, "listening sends nothing")
+  as(A, A.ns.SetNote, "Far Away", "reworded note")
+  flush()
+  eq(sentBy(A, "O"), 1, "changing only the note is not broadcast again")
+  as(A, A.ns.SetNote, "Only Noted", "no rating here")
+  flush()
+  eq(sentBy(A, "O"), 1, "a note without a rating is not broadcast")
+  as(A, A.ns.Rate, "Far Away", 0)
+  flush()
+  ok(B.db.public["Far Away"] == nil, "a clear is broadcast and deletes the public entry")
+  as(A, A.ns.Rate, "Far Away", -1)
+  flush()
+
+  -- a query is answered only by those who have a rating, and only once in a while
+  network.log = {}
+  as(B, function() B.ns.Public.Drop(B.db) end)
+  as(B, B.ns.Commands.dispatch, "who Far Away")
+  eq(sentBy(B, "Q"), 0, "(queued)")
+  flush()
+  eq(sentBy(B, "Q"), 1, "/wf who asks the channel")
+  eq(sentBy(A, "O"), 1, "the one who rated answers")
+  eq(sentBy(C, "O") + sentBy(C, "Q"), 0, "someone with no rating of their own stays silent, even though they heard one")
+  ok(B.db.public["Far Away"] and B.db.public["Far Away"][A.key].r == -1, "the answer is stored")
+  as(B, B.ns.Commands.dispatch, "who Far Away")
+  flush()
+  eq(sentBy(B, "Q"), 1, "the same player is asked about once per ten minutes")
+  onChannel(A, C, { m = "Q", g = { "Far Away" }, k = C.key })
+  eq(#network.pending, 0, "a second query right after is not answered again")
+  advance(700)
+  as(B, B.ns.Commands.dispatch, "who Far Away")
+  flush()
+  eq(sentBy(B, "Q"), 2, "later it may be asked again")
+
+  -- what a query never gets
+  as(A, A.ns.Rate, C.key, -2)
+  flush()
+  ok(C.db.public[C.key] == nil, "a broadcast about me is not stored")
+  advance(700)
+  onChannel(A, C, { m = "Q", g = { C.key, A.key }, k = C.key })
+  eq(#network.pending, 0, "a query about the asker (or about me) is not answered")
+  onChannel(A, C, { m = "Q", g = "junk", k = C.key })
+  onChannel(A, C, { m = "Q", g = { 5, "x", "Nobody Rated" }, k = C.key })
+  eq(#network.pending, 0, "malformed or unknown names are not answered")
+
+  -- forged author impossible; nothing on the channel reaches the sync handlers
+  local t = serverTime
+  onChannel(B, A, { m = "O", e = { { g = "Victim Person", a = "Honest Author", r = -2, t = t, p = 1 } }, k = A.key })
+  ok(B.db.public["Victim Person"] == nil, "a channel entry carrying an author is dropped")
+  onChannel(B, A, { m = "O", e = { { g = "Victim Person", r = -2, t = t } }, k = "Honest Author" })
+  ok(B.db.public["Victim Person"]["Honest Author"] == nil and B.db.public["Victim Person"]["Xavier"] ~= nil, "a claimed name that does not fit the sender is ignored: stored under the name the server gave")
+  onChannel(B, A, { m = "D", e = { { g = "Sync Victim", a = A.key, r = -1, t = t, n = "x" } }, k = A.key })
+  onChannel(B, A, { m = "R", e = { g = "Sync Victim", a = A.key, r = -1, t = t, n = "x" }, k = A.key })
+  onChannel(B, A, { m = "H", v = 1, c = 1, k = A.key, f = 3 })
+  onChannel(B, A, { m = "S", t = 0, k = A.key })
+  ok(rating(B, "Sync Victim", A.key) == nil and B.ns.Trust.Peers()[A.key] == nil and #network.pending == 0, "H, S, D and R on the channel are ignored and answered with nothing")
+  B.db.friends["Xavier"] = true
+  onChannel(B, A, { m = "R", e = { g = "Sync Victim", a = A.key, r = -1, t = t, n = "x" }, k = A.key })
+  ok(rating(B, "Sync Victim", A.key) == nil, "even a friend's channel message gets public handling only")
+  B.db.friends["Xavier"] = nil
+  onChannel(B, A, { m = "O", e = { { g = B.key, r = -2, t = t }, { g = A.key, r = 2, t = t }, { g = "Bad Level", r = 7, t = t }, "junk" }, k = A.key })
+  ok(B.db.public[B.key] == nil and B.db.public[A.key] == nil and B.db.public["Bad Level"] == nil, "entries about me, about the sender, or malformed are skipped")
+  as(B, B.ns.SetIgnored, A.key, true)
+  onChannel(B, A, { m = "O", e = { { g = "After Ignore", r = -2, t = t } }, k = A.key })
+  ok(B.db.public["After Ignore"] == nil, "an ignored rater is not heard on the channel")
+  as(B, B.ns.SetIgnored, A.key, false)
+
+  -- new group members are asked about
+  network.log = {}
+  A.party, B.party = "c1", "c1"
+  as(C, C.ns.Rate, B.key, 1)
+  flush()
+  network.log = {}
+  rosterUpdate(A)
+  flush()
+  local asked = false
+  eachLogged(function(msg, tbl)
+    if msg.from == A and msg.dist == "CHANNEL" and tbl.m == "Q" and tbl.g[1] == B.key then asked = true end
+  end)
+  ok(asked, "a new group member is asked about on the channel")
+  ok(A.db.public[B.key] and A.db.public[B.key][C.key], "and a stranger's answer about them arrives")
+  A.party, B.party = nil, nil
+
+  -- Everyone off: leave, stop listening
+  as(B, B.ns.Sync.SetCircle, "everyone", false)
+  eq(as(B, B.ns.Channel.State), "not joined", "turning Everyone off leaves the channel")
+  B.channel = true -- even if the game still delivers
+  onChannel(B, A, { m = "O", e = { { g = "While Off", r = 1, t = t } }, k = A.key })
+  ok(next(B.db.public) == nil, "and nothing heard there is kept")
+  B.channel = nil
+
+  -- a client where addon messages do not travel on custom channels
+  network.channelCarriesAddon = false
+  local D = NewClient("Dana", "Deaf", {})
+  as(D, D.ns.Sync.SetCircle, "everyone", true)
+  flush()
+  eq(as(D, D.ns.Channel.State), "joined", "joined, but no echo yet")
+  advance(31)
+  network.log = {}
+  as(D, D.ns.Rate, "Far Away", 1)
+  flush()
+  eq(#network.log, 0, "without an echo within 30 seconds the channel is given up: nothing is sent")
+  eq(as(D, D.ns.Channel.State), "no echo", "the state says why")
+  ok(D.channel == nil, "and the channel is left")
+  as(D, D.ns.Channel.Join)
+  ok(D.channel == nil, "it is not joined again this session")
+  PRINTS = {}
+  as(D, D.ns.Commands.dispatch, "status")
+  ok(printed("Everyone ON", "public channel: no echo"), "/wf status shows the channel state")
+  network.channelCarriesAddon = true
+
+  -- /wf spike: one character, talking to itself
+  local S = D.ns.Spike
+  eq(S.Shape("Jaina-Forever"), "first-realm", "shape: first name plus realm")
+  eq(S.Shape("Jaina Proudmoore-Forever"), "first surname-realm", "shape: both names plus realm")
+  eq(S.Shape("Jaina"), "first", "shape: first name only")
+  eq(S.Shape("Jaina Proudmoore"), "first surname", "shape: both names")
+  eq(S.Shape(nil), "other", "shape: unreadable")
+  ok(D.db.spike == nil or D.db.spike.run == nil, "no spike run yet")
+  local E = NewClient("Echo", "Tester", { party = "s1" })
+  C_ChatInfo.SendAddonMessage = function(prefix, text, chatType, target)
+    local cur = network.current
+    -- This fake server delivers whispers addressed by first name or Name-Realm, not by both names.
+    if chatType == "WHISPER" and target ~= cur.name and target ~= cur.name .. "-Forever" then return 9 end
+    cur.ns.frame:Fire("CHAT_MSG_ADDON", prefix, text, chatType, cur.name .. "-Forever")
+    return 0
+  end
+  PRINTS = {}
+  ok(as(E, E.ns.Spike.Run), "the spike runs")
+  local run = E.db.spike and E.db.spike.run
+  ok(run and run.name == "Echo" and run.second == "Tester" and run.realm == "Forever", "it records how the client names the player")
+  ok(run.got["w:first"] and run.got["w:first"].shape == "first-realm", "whisper by first name: received, sender shape recorded")
+  ok(run.sent["w:full"] == "9" and run.got["w:full"] == nil, "whisper by both names: sent, not received, result code kept")
+  ok(run.got["w:realm"] ~= nil, "whisper by Name-Realm: received")
+  ok(run.got["group"] and run.got["group"].channel == "PARTY", "own echo on the party channel recorded")
+  ok(run.got["channel"] and run.got["channel"].channel == "CHANNEL", "own echo on the custom channel recorded")
+  ok(E.channel == nil, "the channel joined only for the spike is left again")
+  ok(printed("w:full: sent (9), NOT received") and printed("w:first: sent (0), received from \"Echo-Forever\" [first-realm]"), "results are printed")
+  E.party = nil
+  as(E, E.ns.Spike.Run)
+  ok(E.db.spike.run.skipped["group"] ~= nil, "outside a group the party test is skipped and says so")
+  C_ChatInfo.SendAddonMessage = nil
+  -- passive notes
+  as(E, function()
+    E.commHandler("WOWFRIENDLY", "garbage", "PARTY", "Someone-Forever")
+    E.ns.frame:Fire("SCENARIO_COMPLETED")
+  end)
+  ok(E.db.spike.senders.PARTY["first-realm"] == 1, "sender shapes of real traffic are counted")
+  ok(E.db.spike.events.SCENARIO_COMPLETED == 1, "completion events that fire are counted")
+  E.party = "s1"
+  rosterUpdate(E)
+  ok(E.db.spike.roster["world:readable"] ~= nil, "roster readability is noted")
+
+  JoinTemporaryChannel, LeaveChannelByName, GetChannelName = nil, nil, nil
+  network.channelCarriesAddon = nil
   flush()
 end
 

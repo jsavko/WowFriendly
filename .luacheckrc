@@ -40,6 +40,7 @@ read_globals = {
   "IsInGroup", "IsInRaid", "IsInGuild", "GetNumGroupMembers", "GetNumGuildMembers", "GetGuildRosterInfo",
   "LE_PARTY_CATEGORY_HOME", "LE_PARTY_CATEGORY_INSTANCE", "IsInInstance", "InCombatLockdown",
   "IsShiftKeyDown", "GetInstanceInfo", "GetRealZoneText",
+  "JoinTemporaryChannel", "LeaveChannelByName", "GetChannelName",
   "BNGetNumFriends", "BNGetInfo", "BNET_CLIENT_WOW", "WOW_PROJECT_ID", "WOW_PROJECT_CAMELOT",
   "BNSendGameData", "SendAddonMessage", "RegisterAddonMessagePrefix",
   -- Strings

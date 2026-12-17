@@ -154,6 +154,19 @@ public ratings; that is how the Everyone circle fills up: by playing with people
 background traffic and no chat channel. Public ratings are capped (300 per rater, 5000 in total)
 and dropped when not heard again for 180 days. In a raid the exchange is limited to 10 members.
 
+**The public channel (optional carrier).** With Everyone on, the addon also joins a chat channel
+named `WowFriendlyEveryone` (it is not added to your chat windows). There it announces a rating
+when you change its level, asks about players who join your group or that you look up with
+`/wf who` (each player at most once per ten minutes), and answers such a question with your own
+rating after a random delay of 1 to 5 seconds. Listening never sends anything else. This lets
+players who never group together hear each other. It follows the same rules, with one
+difference a broadcast cannot avoid: the rated player, if they run the addon and have Everyone
+on, receives the message about themselves (their addon discards it). Whether addon messages
+travel on a custom channel on Forever is not confirmed, so the addon checks on itself: if its own
+first message does not come back within 30 seconds it leaves the channel and stays off it for the
+session. `/wf status` shows the result (`working`, `joined`, `no echo`). Nothing else depends on
+the channel.
+
 Changed from 0.3.0: **guild members now receive only your own ratings.** Before, a guild member
 you synced with received the whole pool, including your friends' ratings and notes.
 
@@ -199,7 +212,7 @@ string holds your own ratings and your friends', not what only your guild or str
 /wf friends on|off             /wf guild on|off           /wf group on|off
 /wf everyone on|off            /wf welcome                /wf sync
 /wf export                     /wf import                 /wf config
-/wf debug
+/wf debug                      /wf spike
 ```
 
 `/wowfriendly` is an alias for `/wf`.
@@ -212,11 +225,13 @@ string holds your own ratings and your friends', not what only your guild or str
   command parsing, encoding, and a simulated multi-client network: friend sync (Battle.net, trust
   list, relays, a 0.2.0-format friend, lockdown queue, export/import), the guild circle (own
   ratings only), the group exchange (whispered, level only, never to the target, forgotten after
-  the group), the Everyone swap, ignore, the tooltip rows, the right-click menu, and every
-  window built against a mock frame API.
+  the group), the Everyone swap, the public channel (including a client where it does not
+  work), ignore, the tooltip rows, the right-click menu, the spike self-test, and every window
+  built against a mock frame API.
 - Modules: `Ratings` / `Public` / `Encounters` (stores), `Reputation` (the five circles),
   `Comms` (encoding, queue, transport), `Trust` (who a sender is, rosters), `Sync` (friends and
-  guild), `Meet` (group and everyone), then `Tooltip`, `Menu`, `Commands` and `UI/`.
+  guild), `Meet` (group and everyone), `Channel` (the optional public channel), `Spike`
+  (`/wf spike`), then `Tooltip`, `Menu`, `Commands` and `UI/`.
 - `scripts/make_icons.py` regenerates `Media/smile.tga` and `frown.tga`.
 - `scripts/deploy.sh [-n]` copies the addon into the local Forever install.
 - Libraries in `WowFriendly/Libs/` are the versions shipped by addons already running on Forever
@@ -251,6 +266,13 @@ string holds your own ratings and your friends', not what only your guild or str
     **Everyone** row, with names under Shift and in `/wf who`. `/wf ignore` the other character:
     the row disappears. `/wf everyone off`: `/wf status` shows 0 public ratings.
 
+`/wf spike` checks most of the open questions with a single character: it whispers addon
+messages to yourself under each spelling of your name and listens for your own echo on the
+party (when you are in one) and on the public channel, then prints what arrived and under which
+sender name. The results, plus what the addon notices while you play (sender name shapes,
+whether group names were readable, which completion events fired), are saved in
+`WowFriendlyDB.spike`.
+
 Not yet verified on a live client (the offline tests assume the first of each): whether addon
 message senders arrive as first name plus realm or with the surname, and whether an addon
 whisper to a non-friend group member is delivered when addressed that way; whether group member
@@ -265,7 +287,5 @@ Also unverified: the exact `contextData` fields of friend-list and chat menus, a
 ## Not in this version
 
 Nameplate and raid-frame badges, a minimap button, rating from the Group Finder applicant list,
-localization, clearing a rating while keeping its note, a public chat channel for the Everyone
-circle (it would let players who never group together hear each other; not built until addon
-messages on a custom channel are confirmed to work on Forever), exchange with more than 10
-members of a raid, a per-rating "keep private" switch.
+localization, clearing a rating while keeping its note, exchange with more than 10 members of a
+raid, a per-rating "keep private" switch.

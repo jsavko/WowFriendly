@@ -12,9 +12,11 @@ circle and is stored and shown by the closest circle it arrived through. Only fr
 every other circle is heard first-hand, on a transport where the game server names the sender.
 Everything still happens in addon messages inside the game.
 
-Not done yet, all waiting on a live client: the in-game spike (plan phase 0), the optional public
-chat channel (phase 6, conditional on the spike), and the in-game walk-through with two
-non-friend characters (phase 8). The build is deployed to the local AddOns folder.
+The in-game spike (plan phase 0) and the walk-through with two non-friend characters (phase 8)
+could not be run: there is no second character to test with. Instead `/wf spike` answers most of
+the spike with one character, and the optional public channel (phase 6) was built to test itself
+at run time and switch off when it does not work. The build is deployed to the local AddOns
+folder; nothing here has been exercised in the game yet.
 
 ## Behaviour changes for existing users
 
@@ -49,6 +51,16 @@ non-friend characters (phase 8). The build is deployed to the local AddOns folde
   swap their newest 100 public ratings when they meet in a group; friends pass on public ratings
   they heard first-hand (shown as "via Friend"). Capped at 300 per rater and 5000 in total,
   dropped when not heard for 180 days, deleted when Everyone is turned off.
+- **Public channel (optional).** With Everyone on the addon joins `WowFriendlyEveryone`,
+  announces rating level changes, asks about new group members and `/wf who` lookups (once per
+  player per ten minutes) and answers with its own ratings after a random 1 to 5 second delay.
+  If its own first message does not echo back within 30 seconds it leaves the channel for the
+  session. Channel messages get first-hand public handling only and never reach the sync
+  handlers. A broadcast reaches the rated player too if they listen; their addon discards it.
+- **`/wf spike`.** A one-character self-test: addon whispers to yourself under each spelling of
+  your name, and your own echo on the party and on the channel. Results are printed and saved in
+  `WowFriendlyDB.spike`, together with passive notes on sender name shapes, roster readability
+  and completion events.
 - **Ignore.** `/wf ignore`, `/wf unignore`, `/wf ignored` and a right-click menu entry drop and
   hide a rater in Guild, Group and Everyone. *Hide ratings from players I gave a frown* does it
   for everyone you frowned at. Friends are never hidden.
@@ -72,7 +84,7 @@ non-friend characters (phase 8). The build is deployed to the local AddOns folde
 - Allowed per circle: friends `H S D R O`, guild `H S D R`, group `H O`. Anything else is
   dropped before the sender is remembered.
 
-`Q` (query) is specified in the plan for the optional channel and is not implemented.
+- `Q` query: `{ m="Q", g={names}, k }`, public channel only, answered with an `O`.
 
 ## Data
 
@@ -100,6 +112,8 @@ dispatch), `Trust.lua` (guild and group rosters, `Trust.Classify`, peers) and `S
 | `WowFriendly/Trust.lua` | New. Rosters, classification into bnet / friend / guild / group, peers, roster events |
 | `WowFriendly/Sync.lua` | New. Friend and guild exchange, per-circle allow-list, public relay to friends, circle switches |
 | `WowFriendly/Meet.lua` | New. Group exchange, Everyone swap, opinions handler, group warning |
+| `WowFriendly/Channel.lua` | New. Optional public channel: join, echo check, `O` on change, `Q` and its answer |
+| `WowFriendly/Spike.lua` | New. `/wf spike` self-test and passive notes |
 | `WowFriendly/Encounters.lua` | New. Who you grouped with |
 | `WowFriendly/Core.lua` | Defaults, schema 2 and migration, `ns.session`, `ReputationFor`, `Who`, `SetIgnored`, text helpers |
 | `WowFriendly/Tooltip.lua` | Five-row layout, frowns first and never cut, Shift for names |
@@ -111,7 +125,7 @@ dispatch), `Trust.lua` (guild and group rosters, `Trust.Classify`, peers) and `S
 | `WowFriendly/UI/Welcome.lua` | New. First-run sharing panel |
 | `WowFriendly/UI/Export.lua` | Import tags own entries `self` |
 | `WowFriendly/WowFriendly.toc` | New files, new description |
-| `tests/run.lua` | Harness: party / raid units, secret values, message log, frame mock. 288 -> 700 assertions |
+| `tests/run.lua` | Harness: party / raid units, secret values, message log, frame mock, chat channel. 288 -> 763 assertions |
 | `README.md` | Rewritten opening and Sharing section; group panel, ignore, public and named, commands, settings, checklist |
 | `.luacheckrc` | New globals |
 

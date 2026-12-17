@@ -134,12 +134,19 @@ if ns.OnInit then
     ns.On("GROUP_ENDED", Finish)
     -- Which of these exist and fire on Forever is unverified; the ones the client does
     -- not have are skipped by RegisterEvent.
+    local function saw(event)
+      if ns.Spike then ns.Spike.SawEvent(event) end
+    end
     ns.RegisterEvent("ENCOUNTER_END", function(_, _, _, _, success)
+      saw("ENCOUNTER_END")
       success = ns.Readable(success)
       if success == 1 or success == true then MarkCompleted() end
     end)
-    ns.RegisterEvent("LFG_COMPLETION_REWARD", MarkCompleted)
-    ns.RegisterEvent("CHALLENGE_MODE_COMPLETED", MarkCompleted)
-    ns.RegisterEvent("SCENARIO_COMPLETED", MarkCompleted)
+    for _, event in ipairs({ "LFG_COMPLETION_REWARD", "CHALLENGE_MODE_COMPLETED", "SCENARIO_COMPLETED" }) do
+      ns.RegisterEvent(event, function()
+        saw(event)
+        MarkCompleted()
+      end)
+    end
   end)
 end

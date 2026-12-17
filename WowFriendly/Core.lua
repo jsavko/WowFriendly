@@ -318,6 +318,7 @@ function ns.Rate(key, value, note)
 
   if ns.Comms and ns.Comms.Broadcast then ns.Comms.Broadcast(key, me, entry) end
   if ns.Meet and ns.Meet.OnMyRatingChanged then ns.Meet.OnMyRatingChanged(key, entry) end
+  if ns.Channel then ns.Channel.OnMyRatingChanged(key, entry) end
   ns.Fire("RATING_CHANGED", key)
   return true
 end

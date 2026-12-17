@@ -10,6 +10,8 @@
 --   S  since     { m="S", t=lastSyncTime, k=myKey }      "send me what you stored since t"
 --   D  delta     { m="D", e={ {g,a,r,t,n}, ... }, k=myKey }
 --   R  rate      { m="R", e={g,a,r,t,n}, k=myKey }        a single live rating
+--   Q  query     { m="Q", g={names}, k=myKey }  public channel only (Channel.lua):
+--                "who has a rating of these players?", answered with an O
 --   O  opinions  { m="O", e={ {g,r,t,p}, ... }, k=myKey } the sender's own ratings: no
 --                author (the author is whoever the game server names as the sender) and
 --                no note. p = 1: shared with Everyone, the receiver may keep it; without
@@ -275,6 +277,12 @@ local function OnAddonMessage(prefix, text, distribution, sender)
   if not text or not sender then return end
   local senderKey = ns.Identity.KeyFromSender(sender)
   if not senderKey then return end
+  if ns.Spike then ns.Spike.SawSender(distribution, sender) end
+  -- Chat channels are public: Channel.lua handles them and nothing there reaches Sync.
+  if distribution == "CHANNEL" then
+    if ns.Channel then ns.Channel.OnAddonMessage(text, sender, senderKey) end
+    return
+  end
   local me = myKey()
   if me and ns.Identity.Matches(senderKey, me) then return end -- our own group/guild echo
   local msg, err = Comms.Decode(text)

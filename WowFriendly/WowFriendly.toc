@@ -19,6 +19,8 @@ Comms.lua
 Trust.lua
 Sync.lua
 Meet.lua
+Channel.lua
+Spike.lua
 Encounters.lua
 Tooltip.lua
 Menu.lua

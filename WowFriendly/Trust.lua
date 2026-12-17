@@ -102,6 +102,7 @@ end
 -- members already known are kept, so a boss fight does not look like everyone leaving.
 function Trust.RefreshRoster()
   local set, complete = ReadRoster()
+  if set and ns.Spike then ns.Spike.SawRoster(complete) end
   if not set then
     if inGroup then
       local previous = keys(roster)

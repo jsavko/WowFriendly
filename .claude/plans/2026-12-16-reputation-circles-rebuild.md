@@ -260,12 +260,12 @@ syncing. Additions that old clients ignore (`HandleMessage` drops unknown `m`, `
   drops public data and keeps friends' data; ignore and `distrustFrowned` hide and drop.
 
 ### 6. Optional public channel (only if the spike's last item passed)
-- [ ] `WowFriendly/Channel.lua`: join `WowFriendlyEveryone` after the default channels when
+- [x] `WowFriendly/Channel.lua`: join `WowFriendlyEveryone` after the default channels when
   `shareEveryone` is on; send an `O` (flagged `p`) when my own rating level changes; on a new
   roster member or `/wf who`, send one `Q` per target per 10 minutes; answer a `Q` with my own
   matching ratings after a random 1 to 5 second delay. Channel messages get first-hand public
   handling only and never reach `HandleMessage`.
-- [ ] Tests: listening never sends except a `Q` answer; forged author impossible; with the
+- [x] Tests: listening never sends except a `Q` answer; forged author impossible; with the
   channel absent every earlier test still passes.
 
 ### 7. Presentation
@@ -331,6 +331,22 @@ syncing. Additions that old clients ignore (`HandleMessage` drops unknown `m`, `
   - Phase 8: `scripts/deploy.sh` was run (the build is in the AddOns folder); the in-game
     walk-through with two non-friend characters is not done. README checklist items 9 and 10
     describe it.
+- **2026-12-17, later: the user cannot log in two characters**, so phase 0 as written and the
+  two-character walk-through in phase 8 cannot be done, and asked to go on without them.
+  - `/wf spike` (`Spike.lua`) replaces most of phase 0 with one character: addon whispers to
+    yourself by first name, by both names and by Name-Realm (items 1 and 2), and your own echo
+    on PARTY (in any party) and on the custom channel (item 4). Item 3 and the completion events
+    are noted passively while playing. Everything lands in `WowFriendlyDB.spike`
+    (`WTF/Account/<account>/SavedVariables/WowFriendly.lua`), readable from this checkout after a
+    `/reload`. An echo to yourself shows the message travels; it does not prove a non-friend
+    receives a whisper.
+  - Phase 6 was built without the spike's go-ahead, with the gate moved to run time: the
+    channel module sends an empty `Q` after joining and gives the channel up for the session
+    when its own echo does not return within 30 seconds. The self-echo test treats a sender
+    whose first name equals ours as ourselves, so a namesake's messages are dropped.
+  - On the channel the target of a rating cannot be left out of a broadcast (rule 4 holds for
+    storage and display, not for the wire). README and the module header say so.
+  - Phase 0 boxes stay unticked: no result has been recorded yet.
 - `.claude/plans/2026-11-12-public-rating-broadcast.md` is not in the repository (not in
   `.claude/plans/`, its archive, or git history), so there was nothing to mark superseded.
 - Decisions made while building, where the plan left room:

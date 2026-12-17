@@ -421,6 +421,7 @@ function Sync.OnCircleChanged(circle, enabled)
       ns.Fire("RATING_CHANGED")
     end
     Sync.HelloGroup(true)
+    if ns.Channel then ns.Channel.OnEveryoneChanged(enabled) end
   end
 end
 

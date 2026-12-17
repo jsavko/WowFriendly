@@ -20,6 +20,7 @@ local USAGE = {
   "/wf status                    show each circle, peers and queue",
   "/wf config                    open settings",
   "/wf debug                     toggle debug output",
+  "/wf spike                     test what this client does with addon messages (results are saved)",
   "Names with a surname take a colon before the note: /wf sad Arthas Menethil: ninja looted",
 }
 
@@ -208,7 +209,8 @@ local function statusCircles()
   ns.Print("  Friends %s: %d ratings", onOff(s.shareFriends), bySrc.friend)
   ns.Print("  Guild %s: %d ratings", onOff(s.shareGuild), bySrc.guild)
   ns.Print("  Group %s: %d ratings heard in this group", onOff(s.shareGroup), inGroup)
-  ns.Print("  Everyone %s: %d ratings", onOff(s.shareEveryone), (ns.Public.Count(ns.db)))
+  ns.Print("  Everyone %s: %d ratings (public channel: %s)", onOff(s.shareEveryone), (ns.Public.Count(ns.db)),
+    ns.Channel and ns.Channel.State() or "unavailable")
   ns.Print("  Grouped with %d players, ignoring %d raters.", ns.Encounters.Count(ns.db), ignored)
 end
 
@@ -235,8 +237,14 @@ end
 handlers.note = noteCommand
 handlers.who = function(rest)
   local key = resolveKey(rest, "who")
-  if key then ns.Who(key) end
+  if not key then return end
+  ns.Who(key)
+  -- With the public channel working, also ask it; answers show up on the tooltip.
+  if ns.Channel and ns.Channel.Ask({ key }) > 0 then
+    ns.Print("Asked the Everyone channel about %s; answers arrive within a few seconds.", key)
+  end
 end
+handlers.spike = function() if ns.Spike then ns.Spike.Run() end end
 handlers.list = function() if ns.UI and ns.UI.List then ns.UI.List.Toggle() end end
 handlers.group = function(rest)
   local arg = (rest or ""):lower()
