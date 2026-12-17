@@ -94,6 +94,10 @@ local function trustCommand(rest, enable)
     ns.Print("You are always trusted by yourself.")
     return
   end
+  if enable and not ns.Identity.HasSurname(key) then
+    ns.Print("Use both names: /wf trust Name Surname. A first name alone cannot be whispered or told apart.")
+    return
+  end
   if enable then
     ns.db.friends[key] = true
     ns.Print("Now trusting ratings from %s.", key)
@@ -120,6 +124,11 @@ local function listTrusted()
     ns.Print("No trusted characters yet. Battle.net friends running WowFriendly are trusted automatically.")
   else
     ns.Print("Trusted characters (%d): %s", #names, table.concat(names, ", "))
+    for _, name in ipairs(names) do
+      if not ns.Identity.HasSurname(name) then
+        ns.Print("  %s has no surname and is not used: /wf untrust %s, then /wf trust Name Surname.", name, name)
+      end
+    end
   end
   if not ns.db.settings.shareFriends then
     ns.Print("The Friends circle is OFF: nothing is exchanged with them. /wf friends on")

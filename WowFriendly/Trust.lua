@@ -140,7 +140,7 @@ function Trust.InGroup() return inGroup end
 -- Sorted list of the other group members.
 function Trust.RosterList() return keys(roster) end
 
--- The roster name a key refers to (exact, or by first name when the key has no surname), or nil.
+-- The roster name a key refers to (exact, or by first name when a typed key has no surname), or nil.
 function Trust.InRoster(key)
   return ns.Identity.FindMatch(roster, key)
 end
@@ -175,7 +175,8 @@ function Trust.Classify(ctx)
     return nil
   end
   if not ctx.senderKey then return nil end
-  if s.shareFriends and s.syncTrusted and ns.db and ns.Identity.FindMatch(ns.db.friends, ctx.senderKey) then
+  -- Exact name only: a trusted "Thrall" must not let every Thrall in.
+  if s.shareFriends and s.syncTrusted and ns.db and ns.Identity.FindExact(ns.db.friends, ctx.senderKey) then
     return "friend"
   end
   if s.shareGuild then

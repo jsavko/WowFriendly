@@ -273,8 +273,8 @@ function Sync.HelloGuild(force)
   if text then Comms.SendAddon(text, "GUILD", nil, "NORMAL", HELLO_TTL) end
 end
 
--- Whispers trusted characters. Addon whispers to offline players fail silently. A key
--- with a surname is also tried as first name only, since the server form is unverified.
+-- Whispers trusted characters. A whisper on Forever must carry both names ("First Last",
+-- no realm); a trusted entry without a surname cannot be reached and is skipped.
 function Sync.HelloFriends(force)
   local s = settings()
   if not Comms.Available() or not ns.db or not (s.shareFriends and s.syncTrusted) then return end
@@ -282,10 +282,8 @@ function Sync.HelloFriends(force)
   if not text then return end
   for name, enabled in pairs(ns.db.friends) do
     if enabled then
-      if ShouldHello("w:" .. name, force) then Comms.SendAddon(text, "WHISPER", name, "NORMAL", HELLO_TTL) end
-      local first = ns.Identity.FirstName(name)
-      if first and first ~= name and ShouldHello("w:" .. first, force) then
-        Comms.SendAddon(text, "WHISPER", first, "NORMAL", HELLO_TTL)
+      if ns.Identity.HasSurname(name) and ShouldHello("w:" .. name, force) then
+        Comms.SendAddon(text, "WHISPER", name, "NORMAL", HELLO_TTL)
       end
     end
   end

@@ -71,6 +71,20 @@ folder; nothing here has been exercised in the game yet.
 - **Settings.** Sharing is four rows (Friends, Guild, My group, Everyone), each tooltip stating
   what is sent and to whom; new Groups section.
 
+## Names
+
+`/wf spike` on a live client (build 16001) settled the name form: senders arrive as `First Last`
+with no realm, and a whisper is delivered only when addressed with both names. Accordingly:
+
+- Hellos to trusted characters are whispered to the full name only. The extra attempt by first
+  name, which produced "no such player" errors in game, is gone.
+- A friend is trusted by exact name. A trusted entry without a surname no longer matches every
+  player with that first name; `/wf trust` asks for both names and `/wf trusted` flags old
+  entries that lack one.
+- A `-suffix` is stripped from a name only when it is this client's own realm name (empty on
+  Forever), so hyphenated surnames survive.
+- The simulated server in `tests/run.lua` uses the same rules.
+
 ## Wire protocol
 
 `PROTOCOL_VERSION` stays 1 and `H`, `S`, `D`, `R` keep their format, so friends on 0.2.0 and
@@ -125,7 +139,7 @@ dispatch), `Trust.lua` (guild and group rosters, `Trust.Classify`, peers) and `S
 | `WowFriendly/UI/Welcome.lua` | New. First-run sharing panel |
 | `WowFriendly/UI/Export.lua` | Import tags own entries `self` |
 | `WowFriendly/WowFriendly.toc` | New files, new description |
-| `tests/run.lua` | Harness: party / raid units, secret values, message log, frame mock, chat channel. 288 -> 763 assertions |
+| `tests/run.lua` | Harness: party / raid units, secret values, message log, frame mock, chat channel. 288 -> 773 assertions |
 | `README.md` | Rewritten opening and Sharing section; group panel, ignore, public and named, commands, settings, checklist |
 | `.luacheckrc` | New globals |
 

@@ -2,7 +2,10 @@
 --
 -- WoW Forever has a single realm and gives characters a surname, so UnitFullName()
 -- returns (firstName, surname) rather than (name, realm). Players are keyed by the
--- full display name, e.g. "Arthas Menethil", with no realm suffix. GUIDs are
+-- full display name, e.g. "Arthas Menethil", with no realm suffix. Verified in game
+-- (/wf spike, build 16001): addon message senders arrive as "First Last" with no realm,
+-- GetNormalizedRealmName() is empty, and a whisper is delivered only when addressed
+-- with both names. GUIDs are
 -- obfuscated on Forever so they cannot be used. If this ever runs on a client where
 -- the second return is a realm, that value is dropped instead of being treated as
 -- a surname.
@@ -60,14 +63,13 @@ function Identity.Sanitize(s)
   return s
 end
 
--- Strips a trailing "-Realm" suffix (addon-message senders arrive as Name-Realm).
+-- Strips a trailing "-Realm" suffix, but only when it is this client's own realm name.
+-- Forever has no realm part at all (the realm name is empty there), and a surname may
+-- contain a hyphen, so nothing else is ever cut off a name.
 function Identity.StripRealm(s)
   if type(s) ~= "string" then return nil end
   local base, suffix = s:match("^(.-)%-([^%-]+)$")
-  if base and base ~= "" then
-    -- Only treat it as a realm if it has no spaces (realm names are normalized) and is not part of the name.
-    if not suffix:find("%s") then return base end
-  end
+  if base and base ~= "" and Identity.IsRealmName(suffix) then return base end
   return s
 end
 
@@ -183,8 +185,26 @@ function Identity.HasSurname(key)
   return type(key) == "string" and key:find("%s") ~= nil
 end
 
--- Two keys refer to the same player when they are equal, or when one of them lacks a
--- surname and the first names agree (addon senders may arrive as first name only).
+-- True when two keys are the same name, ignoring case. This is the test for anything
+-- that grants trust: on Forever a sender always carries both names.
+function Identity.SameName(a, b)
+  if type(a) ~= "string" or type(b) ~= "string" then return false end
+  return a == b or a:lower() == b:lower()
+end
+
+-- Finds the entry in a set-like table (key -> truthy) with exactly this name.
+function Identity.FindExact(set, key)
+  if type(set) ~= "table" or type(key) ~= "string" then return nil end
+  if set[key] then return key end
+  for candidate, enabled in pairs(set) do
+    if enabled and Identity.SameName(candidate, key) then return candidate end
+  end
+  return nil
+end
+
+-- Loose comparison for names a person typed: two keys refer to the same player when
+-- they are equal, or when one of them lacks a surname and the first names agree
+-- ("/wf untrust Thrall"). Used to filter and to find, never to grant trust.
 function Identity.Matches(a, b)
   if type(a) ~= "string" or type(b) ~= "string" then return false end
   if a == b then return true end

@@ -68,8 +68,9 @@ release zip into `dist/`. The TOC targets interface `16001` (Forever / Midnight 
 | Mute a rater | Right-click them > **WowFriendly > Ignore this player's ratings**, or `/wf ignore Name` |
 | Browse everyone | `/wf list`, with a circle filter (All, Mine, Friends, Guild, Everyone, Grouped with) |
 
-Names on Forever are `Firstname Surname` (there is a single realm). Typing just the first name
-works too. Every rater's rating is kept separately. Each circle's row shows a count per level in
+Names on Forever are `Firstname Surname`, with no realm. Always use both names: a rating typed
+for a first name alone is kept under that first name and does not show on the player's tooltip,
+and `/wf trust` refuses a name without a surname. Every rater's rating is kept separately. Each circle's row shows a count per level in
 the order 😊😊, 😊, ☹, ☹☹ (for example `😊😊 1  😊 2  ☹☹ 1`) and then who said what, so a
 disagreement stays visible instead of being averaged away. `/wf who` prints the same circles in
 chat with every rater named, frowns first.
@@ -266,23 +267,24 @@ string holds your own ratings and your friends', not what only your guild or str
     **Everyone** row, with names under Shift and in `/wf who`. `/wf ignore` the other character:
     the row disappears. `/wf everyone off`: `/wf status` shows 0 public ratings.
 
-`/wf spike` checks most of the open questions with a single character: it whispers addon
-messages to yourself under each spelling of your name and listens for your own echo on the
-party (when you are in one) and on the public channel, then prints what arrived and under which
-sender name. The results, plus what the addon notices while you play (sender name shapes,
-whether group names were readable, which completion events fired), are saved in
-`WowFriendlyDB.spike`.
+`/wf spike` checks what this client does with addon messages using a single character: it
+whispers an addon message to yourself and listens for your own echo on the party (when you are
+in one) and on the public channel, then prints what arrived and under which sender name. The
+results, plus what the addon notices while you play (sender name shapes, whether group names
+were readable, which completion events fired), are saved in `WowFriendlyDB.spike`.
 
-Not yet verified on a live client (the offline tests assume the first of each): whether addon
-message senders arrive as first name plus realm or with the surname, and whether an addon
-whisper to a non-friend group member is delivered when addressed that way; whether group member
-names stay readable inside instances and which completion events fire (`ENCOUNTER_END`,
+Verified this way on build 16001: senders arrive as `First Last` with no realm part,
+`GetNormalizedRealmName()` is empty, a whisper is delivered only when addressed with both names
+(not by first name alone), and an addon message on the custom channel comes back to its sender.
+
+Not yet verified on a live client: whether an addon whisper reaches a group member who is not a
+friend (the Group circle depends on it); the sender form on the party channel; whether group
+member names stay readable inside instances and which completion events fire (`ENCOUNTER_END`,
 `LFG_COMPLETION_REWARD`, `CHALLENGE_MODE_COMPLETED`, `SCENARIO_COMPLETED` are all listened
 for); whether Group Finder (instance) groups need the `INSTANCE_CHAT` channel, which is not used
-yet. If senders carry the first name only, a group member is told apart by the name they claim
-checked against the group roster, so two members with the same first name could be confused.
-Also unverified: the exact `contextData` fields of friend-list and chat menus, and the
-`StaticPopup` edit-box field name (both spellings are handled).
+yet; the name form `GetGuildRosterInfo` returns. Also unverified: the exact `contextData` fields
+of friend-list and chat menus, and the `StaticPopup` edit-box field name (both spellings are
+handled).
 
 ## Not in this version
 

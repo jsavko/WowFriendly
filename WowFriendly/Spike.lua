@@ -1,7 +1,7 @@
 -- WowFriendly: /wf spike, a self-test for the things the design assumes about this
 -- client and that the offline tests cannot know. One character is enough: it whispers
--- addon messages to itself under each spelling of its name and listens for its own
--- echo on the party and on a chat channel. Results are printed and saved in
+-- an addon message to itself ("First Last", the only form Forever delivers) and listens
+-- for its own echo on the party and on a chat channel. Results are printed and saved in
 -- WowFriendlyDB.spike. A few facts are also noted passively while playing (the shape of
 -- sender names, whether group names were readable, which completion events fired).
 local _, ns = ...
@@ -88,7 +88,7 @@ local function finish()
   store().run = run
   ns.Print("Spike results (saved; /reload writes them to disk):")
   ns.Print("  name: UnitFullName = %s, %s; realm = %s", tostring(run.name), tostring(run.second), tostring(run.realm))
-  local order = { "w:first", "w:full", "w:realm", "group", "channel" }
+  local order = { "w:full", "group", "channel" }
   for _, tag in ipairs(order) do
     if run.sent[tag] then
       local got = run.got[tag]
@@ -130,13 +130,11 @@ function Spike.Run()
   end)
 
   ns.Print("Running the spike: whispering myself and listening for my own echo (%d seconds)...", WAIT)
-  send("w:first", "WHISPER", name)
   if second and second ~= "" and not ns.Identity.IsRealmName(second) then
     send("w:full", "WHISPER", name .. " " .. second)
   else
     running.skipped["w:full"] = "no surname returned"
   end
-  if realm then send("w:realm", "WHISPER", name .. "-" .. realm) else running.skipped["w:realm"] = "no realm name" end
 
   if IsInGroup and ns.SafeCall("boolean", IsInGroup) then
     local inRaid = IsInRaid and ns.SafeCall("boolean", IsInRaid)

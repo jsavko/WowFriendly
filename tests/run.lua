@@ -34,8 +34,11 @@ function GetTime() return monoTime end
 local SECRET = {} -- stands in for a secret value: unreadable by addon code
 function issecretvalue(v) return v == SECRET end
 function GetRealZoneText() return "Elwynn Forest" end
-function GetNormalizedRealmName() return "Forever" end
-function GetRealmName() return "Forever" end
+-- Forever has no realm part: verified in game, GetNormalizedRealmName() is empty there.
+-- The Identity section sets a realm to test the handling of clients that do have one.
+local realmName = ""
+function GetNormalizedRealmName() return realmName end
+function GetRealmName() return realmName end
 function GetBuildInfo() return "12.1.0", "0", "2026-11-04", 16001 end
 date = os.date
 time = function() return serverTime end
@@ -108,7 +111,7 @@ function GetGuildRosterInfo(i)
   for _, c in pairs(network.clients) do if c.guild and c.guild == network.current.guild then list[#list + 1] = c end end
   table.sort(list, function(a, b) return a.name < b.name end)
   local c = list[i]
-  return c and (c.name .. "-Forever") or nil
+  return c and c.key or nil
 end
 function BNGetNumFriends() return #network.current.bnFriends end
 C_BattleNet = {
@@ -166,14 +169,15 @@ local function as(client, fn, ...)
 end
 
 local function findClient(nameOrKey)
-  nameOrKey = nameOrKey:gsub("%-Forever$", "")
+  -- A whisper is delivered only when addressed with both names (verified in game).
+  if type(nameOrKey) ~= "string" then return nil end
   for _, c in pairs(network.clients) do
-    if c.key == nameOrKey or c.name == nameOrKey then return c end
+    if c.key == nameOrKey then return c end
   end
 end
 
 local function deliver(msg)
-  local sender = msg.from.name .. "-Forever" -- the server form: first name plus realm
+  local sender = msg.from.key -- the server form on Forever: "First Last", no realm
   network.log = network.log or {}
   network.log[#network.log + 1] = msg
   if msg.kind == "BN" then
@@ -278,7 +282,7 @@ end
 -- Hands a hand-made message to a client as if `from` had sent it on an addon channel.
 local function inject(to, from, tbl, dist)
   as(to, function()
-    to.commHandler("WOWFRIENDLY", from.ns.Comms.Encode(tbl), dist or "WHISPER", from.name .. "-Forever")
+    to.commHandler("WOWFRIENDLY", from.ns.Comms.Encode(tbl), dist or "WHISPER", from.key)
   end)
 end
 
@@ -789,6 +793,14 @@ do
   assert(loadfile("WowFriendly/Core.lua"))("WowFriendly", ns)
   assert(loadfile("WowFriendly/Identity.lua"))("WowFriendly", ns)
   local I = ns.Identity
+  eq(I.KeyFromSender("Rhale Windstrike"), "Rhale Windstrike", "the Forever sender form is the key")
+  eq(I.KeyFromSender("Anna Smith-Jones"), "Anna Smith-Jones", "a hyphenated surname is not cut off as a realm")
+  eq(I.KeyFromInput("anna smith-Jones"), "Anna Smith-Jones", "typed hyphenated surname survives")
+  ok(not I.IsRealmName(""), "the empty realm name of Forever matches nothing")
+  ok(I.SameName("rhale windstrike", "Rhale Windstrike") and not I.SameName("Rhale", "Rhale Windstrike"), "SameName is exact apart from case")
+  eq(I.FindExact({ ["Rhale Windstrike"] = true }, "rhale windstrike"), "Rhale Windstrike", "FindExact ignores case")
+  eq(I.FindExact({ ["Rhale"] = true }, "Rhale Windstrike"), nil, "FindExact does not match a first name alone")
+  realmName = "Forever" -- from here: a client that does have realm names
   eq(I.KeyFromInput("arthas menethil"), "Arthas Menethil", "capitalizes typed names")
   eq(I.KeyFromInput("ARTHAS"), "Arthas", "lowercases the rest of a first name")
   eq(I.KeyFromInput("arthas mcDonald"), "Arthas McDonald", "keeps surname inner case")
@@ -829,6 +841,7 @@ do
   eq(I.SelfKey(), "Me Myself", "SelfKey")
   network.current = nil
   units = {}
+  realmName = ""
 end
 
 ---------------------------------------------------------------------------
@@ -1165,14 +1178,31 @@ do
   ok(rating(A, "Innocent Bystander", "Sneaky Stranger") == nil, "untrusted party member's data is ignored")
   ok(A.ns.Comms._internal.peers()["Sneaky Stranger"] == nil, "untrusted sender is not remembered as a peer")
 
-  -- Now trust each other; A trusts C by first name only (the sender string is "Sneaky-Forever")
+  -- A first name alone trusts nobody: every Sneaky would get in, and it cannot be whispered
   advance(200)
   A.db.friends["Sneaky"] = true
   C.db.friends["Jaina"] = true
+  network.log = {}
+  as(C, C.ns.Comms.SyncNow, true)
+  flush()
+  ok(rating(A, "Innocent Bystander", "Sneaky Stranger") == nil, "a trusted first name alone does not trust the sender")
+  local whispered = false
+  eachLogged(function(msg) if msg.dist == "WHISPER" then whispered = true end end)
+  ok(not whispered, "and no hello is whispered to a first name")
+  as(A, A.ns.Commands.dispatch, "trust sneaky")
+  ok(LAST_PRINT:find("Use both names", 1, true) and A.db.friends["Sneaky"] == true, "/wf trust asks for both names")
+  as(A, A.ns.Commands.dispatch, "trusted")
+  ok(printed("Sneaky has no surname and is not used"), "/wf trusted points out entries without a surname")
+
+  -- Now trust each other with both names (the sender string is "Sneaky Stranger")
+  advance(200)
+  A.db.friends["Sneaky"], C.db.friends["Jaina"] = nil, nil
+  A.db.friends["Sneaky Stranger"] = true
+  C.db.friends["Jaina Proudmoore"] = true
   as(C, C.ns.Comms.SyncNow, true)
   flush()
   e = rating(A, "Innocent Bystander", "Sneaky Stranger")
-  ok(e and e.r == -1, "trusted-by-first-name sender accepted over party/whisper")
+  ok(e and e.r == -1, "trusted sender accepted over party/whisper")
 
   -- A note-only entry over the normal addon channel (whisper between trusted characters)
   as(C, C.ns.SetNote, "Whisper Noted", "from the addon channel")
@@ -1361,7 +1391,7 @@ do
   local leaked = false
   eachLogged(function(_, tbl) if mentions(tbl, "Friend Target") then leaked = true end end)
   ok(not leaked, "the friend's rating and note are in no message at all")
-  eq(as(G2, G2.ns.Trust.Classify, { via = "ADDON", senderKey = "Alpha", distribution = "WHISPER" }), "guild", "guild member classified as guild")
+  eq(as(G2, G2.ns.Trust.Classify, { via = "ADDON", senderKey = "Alpha Guildone", distribution = "WHISPER" }), "guild", "guild member classified as guild")
 
   -- A guild member may only speak for themselves.
   local t = serverTime
@@ -1384,8 +1414,8 @@ do
 
   -- What the guild told G2 is not passed on to G2's friends; G2's own ratings are.
   as(G2, G2.ns.Rate, "Betas Own", 2)
-  G2.db.friends["Fiona"] = true
-  F.db.friends["Beta"] = true
+  G2.db.friends["Fiona Friend"] = true
+  F.db.friends["Beta Guildtwo"] = true
   advance(200)
   as(F, F.ns.Comms.SyncNow, true)
   flush()
@@ -1486,7 +1516,7 @@ do
   ok(YS["Far Away"] == nil and Y.db.public["Far Away"] == nil, "ratings of people outside the group stay home")
   ok(rating(Y, T.key, X.key) == nil and next(Y.db.public) == nil, "nothing a stranger said is written to the saved ratings")
   ok(Y.db.peers[X.key] == nil, "strangers are not saved as peers")
-  eq(as(Y, Y.ns.Trust.Classify, { via = "ADDON", senderKey = "Xavier", distribution = "PARTY" }), "group", "group member classified as group")
+  eq(as(Y, Y.ns.Trust.Classify, { via = "ADDON", senderKey = "Xavier Stranger", distribution = "PARTY" }), "group", "group member classified as group")
 
   local partyOnlyHello, opinionsWhispered, noNotes, noAuthors, notToTarget, sawO = true, true, true, true, true, false
   eachLogged(function(msg, tbl)
@@ -1585,7 +1615,7 @@ do
   ok(L.ns.session.group[Y.key] and L.ns.session.group[Y.key][X.key], "the newcomer hears about the others")
   local toldTwice = 0
   eachLogged(function(msg, tbl)
-    if tbl.m == "O" and msg.from == X and msg.target == "Tobias-Forever" and mentions(tbl, Y.key) then toldTwice = toldTwice + 1 end
+    if tbl.m == "O" and msg.from == X and msg.target == "Tobias Target" and mentions(tbl, Y.key) then toldTwice = toldTwice + 1 end
   end)
   eq(toldTwice, 0, "a peer is told about each member once, not again on every roster change")
 
@@ -1603,7 +1633,7 @@ do
   ok(next(P.ns.session.group) == nil and P.ns.Trust.Peers()[Q.key] == nil, "with Group off, group members are not listened to")
   ok(Q.ns.session.group[Z.key] == nil, "and my ratings are not sent to them")
   local sentO = false
-  eachLogged(function(msg, tbl) if tbl.m == "O" and (msg.from == P or msg.target == "Petra-Forever") then sentO = true end end)
+  eachLogged(function(msg, tbl) if tbl.m == "O" and (msg.from == P or msg.target == "Petra Private") then sentO = true end end)
   ok(not sentO, "no opinions to or from the member with Group off")
 
   -- the group ends: everything heard for it is forgotten
@@ -1622,7 +1652,7 @@ do
   ok(next(Y.ns.session.group) == nil, "the session is empty after the group ends")
   eq(countKeys(Y.ns.Meet.Peers()), 0, "group peers are forgotten")
   ok(X.ns.Meet.Peers()[Y.key] == nil and X.ns.Meet.Peers()[T.key] ~= nil, "the others drop only the member who left")
-  eq(as(X, X.ns.Trust.Classify, { via = "ADDON", senderKey = "Yolanda", distribution = "WHISPER" }), nil, "a former group member is a stranger again")
+  eq(as(X, X.ns.Trust.Classify, { via = "ADDON", senderKey = "Yolanda Unknown", distribution = "WHISPER" }), nil, "a former group member is a stranger again")
 
   -- at most 10 group peers
   reset()
@@ -1787,8 +1817,8 @@ do
   -- a friend passes on what they heard first-hand
   local W = NewClient("Wanda", "Friendly", {})
   W.db.settings.shareEveryone = true
-  W.db.friends["Yolanda"] = true
-  Y.db.friends["Wanda"] = true
+  W.db.friends["Yolanda Unknown"] = true
+  Y.db.friends["Wanda Friendly"] = true
   as(W, W.ns.Rate, "Friendly Face", 1, "a friend's note")
   as(W, function() W.ns.Public.Merge(W.db, "Heard By Wanda", "Wandas Stranger", { r = -1, t = serverTime }) end)
   as(W, function() W.ns.Public.Merge(W.db, Y.key, "Wandas Stranger", { r = -2, t = serverTime }) end)
@@ -1808,14 +1838,14 @@ do
   eq(rep.circles.everyone.entries[1].via, Y.key, "reputation shows the relaying friend")
   -- a friend with Everyone off is sent no public ratings
   local V = NewClient("Victor", "Quiet", {})
-  V.db.friends["Yolanda"] = true
-  Y.db.friends["Victor"] = true
+  V.db.friends["Yolanda Unknown"] = true
+  Y.db.friends["Victor Quiet"] = true
   advance(200)
   network.log = {}
   as(V, V.ns.Comms.SyncNow, true)
   flush()
   local relayed = false
-  eachLogged(function(msg, tbl) if tbl.m == "O" and msg.target == "Victor-Forever" then relayed = true end end)
+  eachLogged(function(msg, tbl) if tbl.m == "O" and msg.target == "Victor Quiet" then relayed = true end end)
   ok(not relayed and next(V.db.public) == nil, "a friend with Everyone off is sent no public ratings")
 
   -- ignore: drop and hide
@@ -1868,10 +1898,10 @@ do
   ok(Y.db.settings.shareGuild == true, "/wf guild on")
   as(Y, dispatch, "friends off")
   ok(Y.db.settings.shareFriends == false, "/wf friends off")
-  eq(as(Y, Y.ns.Trust.Classify, { via = "ADDON", senderKey = "Wanda", distribution = "WHISPER" }), nil, "with Friends off a trusted character is not listened to")
+  eq(as(Y, Y.ns.Trust.Classify, { via = "ADDON", senderKey = "Wanda Friendly", distribution = "WHISPER" }), nil, "with Friends off a trusted character is not listened to")
   eq(as(Y, Y.ns.Trust.Classify, { via = "BN", sender = 5 }), nil, "nor a Battle.net friend")
   as(Y, dispatch, "friends on")
-  eq(as(Y, Y.ns.Trust.Classify, { via = "ADDON", senderKey = "Wanda", distribution = "WHISPER" }), "friend", "Friends on again")
+  eq(as(Y, Y.ns.Trust.Classify, { via = "ADDON", senderKey = "Wanda Friendly", distribution = "WHISPER" }), "friend", "Friends on again")
   as(Y, dispatch, "everyone maybe")
   ok(LAST_PRINT:find("Usage: /wf everyone on|off", 1, true), "bad argument prints usage")
 
@@ -2329,16 +2359,16 @@ do
   onChannel(B, A, { m = "O", e = { { g = "Victim Person", a = "Honest Author", r = -2, t = t, p = 1 } }, k = A.key })
   ok(B.db.public["Victim Person"] == nil, "a channel entry carrying an author is dropped")
   onChannel(B, A, { m = "O", e = { { g = "Victim Person", r = -2, t = t } }, k = "Honest Author" })
-  ok(B.db.public["Victim Person"]["Honest Author"] == nil and B.db.public["Victim Person"]["Xavier"] ~= nil, "a claimed name that does not fit the sender is ignored: stored under the name the server gave")
+  ok(B.db.public["Victim Person"]["Honest Author"] == nil and B.db.public["Victim Person"][A.key] ~= nil, "a claimed name is ignored: stored under the name the server gave")
   onChannel(B, A, { m = "D", e = { { g = "Sync Victim", a = A.key, r = -1, t = t, n = "x" } }, k = A.key })
   onChannel(B, A, { m = "R", e = { g = "Sync Victim", a = A.key, r = -1, t = t, n = "x" }, k = A.key })
   onChannel(B, A, { m = "H", v = 1, c = 1, k = A.key, f = 3 })
   onChannel(B, A, { m = "S", t = 0, k = A.key })
   ok(rating(B, "Sync Victim", A.key) == nil and B.ns.Trust.Peers()[A.key] == nil and #network.pending == 0, "H, S, D and R on the channel are ignored and answered with nothing")
-  B.db.friends["Xavier"] = true
+  B.db.friends["Xavier Stranger"] = true
   onChannel(B, A, { m = "R", e = { g = "Sync Victim", a = A.key, r = -1, t = t, n = "x" }, k = A.key })
   ok(rating(B, "Sync Victim", A.key) == nil, "even a friend's channel message gets public handling only")
-  B.db.friends["Xavier"] = nil
+  B.db.friends["Xavier Stranger"] = nil
   onChannel(B, A, { m = "O", e = { { g = B.key, r = -2, t = t }, { g = A.key, r = 2, t = t }, { g = "Bad Level", r = 7, t = t }, "junk" }, k = A.key })
   ok(B.db.public[B.key] == nil and B.db.public[A.key] == nil and B.db.public["Bad Level"] == nil, "entries about me, about the sender, or malformed are skipped")
   as(B, B.ns.SetIgnored, A.key, true)
@@ -2392,41 +2422,43 @@ do
 
   -- /wf spike: one character, talking to itself
   local S = D.ns.Spike
-  eq(S.Shape("Jaina-Forever"), "first-realm", "shape: first name plus realm")
-  eq(S.Shape("Jaina Proudmoore-Forever"), "first surname-realm", "shape: both names plus realm")
+  eq(S.Shape("Jaina Proudmoore"), "first surname", "shape: both names, the Forever form")
   eq(S.Shape("Jaina"), "first", "shape: first name only")
-  eq(S.Shape("Jaina Proudmoore"), "first surname", "shape: both names")
+  eq(S.Shape("Jaina-Realm"), "first-realm", "shape: first name plus realm")
+  eq(S.Shape("Jaina Proudmoore-Realm"), "first surname-realm", "shape: both names plus realm")
   eq(S.Shape(nil), "other", "shape: unreadable")
   ok(D.db.spike == nil or D.db.spike.run == nil, "no spike run yet")
   local E = NewClient("Echo", "Tester", { party = "s1" })
+  local whisperTargets = {}
   C_ChatInfo.SendAddonMessage = function(prefix, text, chatType, target)
     local cur = network.current
-    -- This fake server delivers whispers addressed by first name or Name-Realm, not by both names.
-    if chatType == "WHISPER" and target ~= cur.name and target ~= cur.name .. "-Forever" then return 9 end
-    cur.ns.frame:Fire("CHAT_MSG_ADDON", prefix, text, chatType, cur.name .. "-Forever")
+    if chatType == "WHISPER" then
+      whisperTargets[#whisperTargets + 1] = target
+      if target ~= cur.key then return 9 end -- only both names are delivered
+    end
+    cur.ns.frame:Fire("CHAT_MSG_ADDON", prefix, text, chatType, cur.key)
     return 0
   end
   PRINTS = {}
   ok(as(E, E.ns.Spike.Run), "the spike runs")
   local run = E.db.spike and E.db.spike.run
-  ok(run and run.name == "Echo" and run.second == "Tester" and run.realm == "Forever", "it records how the client names the player")
-  ok(run.got["w:first"] and run.got["w:first"].shape == "first-realm", "whisper by first name: received, sender shape recorded")
-  ok(run.sent["w:full"] == "9" and run.got["w:full"] == nil, "whisper by both names: sent, not received, result code kept")
-  ok(run.got["w:realm"] ~= nil, "whisper by Name-Realm: received")
+  ok(run and run.name == "Echo" and run.second == "Tester" and run.realm == "", "it records how the client names the player")
+  eq(table.concat(whisperTargets, "|"), "Echo Tester", "it whispers itself once, with both names and no realm")
+  ok(run.got["w:full"] and run.got["w:full"].shape == "first surname" and run.got["w:full"].sender == "Echo Tester", "whisper by both names: received, sender form recorded")
   ok(run.got["group"] and run.got["group"].channel == "PARTY", "own echo on the party channel recorded")
   ok(run.got["channel"] and run.got["channel"].channel == "CHANNEL", "own echo on the custom channel recorded")
   ok(E.channel == nil, "the channel joined only for the spike is left again")
-  ok(printed("w:full: sent (9), NOT received") and printed("w:first: sent (0), received from \"Echo-Forever\" [first-realm]"), "results are printed")
+  ok(printed("w:full: sent (0), received from \"Echo Tester\" [first surname]"), "results are printed")
   E.party = nil
   as(E, E.ns.Spike.Run)
   ok(E.db.spike.run.skipped["group"] ~= nil, "outside a group the party test is skipped and says so")
   C_ChatInfo.SendAddonMessage = nil
   -- passive notes
   as(E, function()
-    E.commHandler("WOWFRIENDLY", "garbage", "PARTY", "Someone-Forever")
+    E.commHandler("WOWFRIENDLY", "garbage", "PARTY", "Someone Else")
     E.ns.frame:Fire("SCENARIO_COMPLETED")
   end)
-  ok(E.db.spike.senders.PARTY["first-realm"] == 1, "sender shapes of real traffic are counted")
+  ok(E.db.spike.senders.PARTY["first surname"] == 1, "sender shapes of real traffic are counted")
   ok(E.db.spike.events.SCENARIO_COMPLETED == 1, "completion events that fire are counted")
   E.party = "s1"
   rosterUpdate(E)

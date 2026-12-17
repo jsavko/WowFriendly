@@ -347,6 +347,30 @@ syncing. Additions that old clients ignore (`HandleMessage` drops unknown `m`, `
   - On the channel the target of a rating cannot be left out of a broadcast (rule 4 holds for
     storage and display, not for the wire). README and the module header say so.
   - Phase 0 boxes stay unticked: no result has been recorded yet.
+- **Spike results, 2026-12-17** (`/wf spike`, one character, build 16001, not in a group; read
+  from `WowFriendlyDB.spike`):
+  - `UnitFullName("player")` returns first name, surname. `GetNormalizedRealmName()` is `""`.
+  - Item 1, WHISPER: the sender string is `First Last`, no realm suffix. The same on CHANNEL.
+    PARTY not measured (no group); run `/wf spike` in any party to fill that in.
+  - Item 2: an addon whisper addressed by first name alone, or as `Name-`, was accepted by the
+    API (result 0) and never delivered. Addressed with both names it was delivered. Measured on
+    a whisper to oneself; delivery to a non-friend group member is still unproven.
+  - Item 4: an addon message on `WowFriendlyEveryone` echoed back to its sender, so the channel
+    carries addon messages. A second account receiving it is not proven, but nothing else
+    depends on it and the module's own echo check agrees.
+  - Item 3 and the completion events: no data yet; noted passively in `db.spike.roster` and
+    `db.spike.events` the next time the character is in an instance group.
+- **Consequences applied** (the user also corrected this directly: names are first and last
+  name with no server):
+  - The test harness's server now sends `First Last` and delivers a whisper only to the full
+    name; it used to send `Name-Forever` and accept first names (the note above about
+    `tests/run.lua:151` is obsolete, and so is the worry about first-name-only senders).
+  - `Sync.HelloFriends` no longer also whispers the first name; `/wf spike` whispers the full
+    name only. Those were the in-game "no such player" errors.
+  - Friends are trusted by exact name (`Identity.FindExact`). A trusted entry without a surname
+    trusts nobody, `/wf trust` asks for both names, `/wf trusted` points such entries out.
+  - `Identity.StripRealm` only removes this client's own realm name, which is empty on Forever,
+    so a hyphenated surname is no longer cut off.
 - `.claude/plans/2026-11-12-public-rating-broadcast.md` is not in the repository (not in
   `.claude/plans/`, its archive, or git history), so there was nothing to mark superseded.
 - Decisions made while building, where the plan left room:
