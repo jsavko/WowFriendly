@@ -44,8 +44,8 @@ Everything happens inside the game. There is no server and no companion program.
 Other players need the addon installed for their ratings to reach you. Battle.net friends are
 in your Friends circle automatically; anyone else is added with `/wf trust Name Surname` on both
 sides. On first login a panel asks which wider circles (Guild, My group, Everyone) you want; see
-[Sharing](#sharing). Friends still on 0.2.0 or 0.3.0 keep syncing with you as before; they do not
-take part in the Group and Everyone circles until they update. Friends on 0.2.0 or older do
+[Sharing](#sharing). Friends still on 0.2.0 keep syncing with you as before; they do not take
+part in the Group and Everyone circles until they update to 0.4.0. Friends on 0.2.0 or older do
 not see notes written without a rating, and friends on 0.1.0 do not see two-smile or two-frown
 ratings.
 
@@ -168,7 +168,7 @@ first message does not come back within 30 seconds it leaves the channel and sta
 session. `/wf status` shows the result (`working`, `joined`, `no echo`). Nothing else depends on
 the channel.
 
-Changed from 0.3.0: **guild members now receive only your own ratings.** Before, a guild member
+Changed in 0.4.0: **guild members now receive only your own ratings.** Before, a guild member
 you synced with received the whole pool, including your friends' ratings and notes.
 
 ### Muting raters

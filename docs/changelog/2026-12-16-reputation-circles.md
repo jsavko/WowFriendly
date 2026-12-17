@@ -18,9 +18,12 @@ the spike with one character, and the optional public channel (phase 6) was buil
 at run time and switch off when it does not work. The build is deployed to the local AddOns
 folder; nothing here has been exercised in the game yet.
 
+Released as version 0.4.0 (0.3.0, notes without a rating, was never released on its own and is
+included).
+
 ## Behaviour changes for existing users
 
-- **Guild members now receive only your own ratings and notes.** Under 0.3.0 a guild member you
+- **Guild members now receive only your own ratings and notes.** Up to 0.3.0 a guild member you
   synced with received the whole pool, including your friends' ratings and notes. That leak is
   closed, and in the other direction a guild member's message is accepted only for ratings they
   authored.

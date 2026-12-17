@@ -2,7 +2,7 @@
 ## Title: WowFriendly
 ## Notes: See what the people you trust say about a player, closest voice first: you, friends, guild, your group, everyone.
 ## Author: Simon
-## Version: 0.3.0
+## Version: 0.4.0
 ## IconTexture: Interface\AddOns\WowFriendly\Media\smile
 ## X-Website: https://github.com/simonabizmil/wowFriendly
 ## X-Category: Social
