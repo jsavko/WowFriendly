@@ -14,7 +14,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     for dirpath, dirnames, filenames in os.walk(src):
         dirnames.sort()
         for name in sorted(filenames):
-            if name.endswith((".swp", ".DS_Store")):
+            if name == "curseforge.md" or name.endswith((".swp", ".DS_Store")):
                 continue
             full = os.path.join(dirpath, name)
             arc = os.path.join("WowFriendly", os.path.relpath(full, src))
