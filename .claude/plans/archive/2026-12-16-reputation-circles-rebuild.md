@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: completed
 ---
 # Reputation Circles: WowFriendly rebuilt around who is speaking
 
@@ -369,6 +369,16 @@ syncing. Additions that old clients ignore (`HandleMessage` drops unknown `m`, `
     there is still no evidence either way on a whisper reaching a non-friend group member.
   - The first-run panel was shown and all four circles are on in the saved settings; the
     Settings and Welcome UI ran on the live client without stopping the addon from loading.
+- **Closed 2026-12-17 with these boxes left unticked on purpose.** The user cannot log in two
+  characters and asked to go on without that, so they are waived, not done:
+  - Phase 0, item 2 (addon whisper to a non-friend party member): answered only for a whisper
+    to oneself. The Group circle rests on it.
+  - Phase 0, item 3 (names readable in a dungeon, completion events): no data; `db.spike.roster`
+    and `db.spike.events` fill in when the character next runs an instance.
+  - Phase 0, item 4 (channel message reaching a second account): own echo only.
+  - Phase 8, in-game walk-through with two non-friend characters (README checklist 9 and 10).
+  When another addon user on this build groups with the character, read
+  `WTF/Account/<account>/SavedVariables/WowFriendly.lua` after a `/reload` to settle them.
 - **Consequences applied** (the user also corrected this directly: names are first and last
   name with no server):
   - The test harness's server now sends `First Last` and delivers a whisper only to the full
