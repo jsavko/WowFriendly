@@ -208,7 +208,11 @@ local function HandleMessage(msg, ctx)
   if type(msg.m) ~= "string" or not handlers[msg.m] then return end
   local trust = Trust.Classify(ctx)
   if ns.Spike then
-    ns.Spike.Count(string.format("in %s %s %s", ctx.via == "BN" and "BN" or tostring(ctx.distribution), msg.m, trust or "untrusted"))
+    local what = string.format("in %s %s %s", ctx.via == "BN" and "BN" or tostring(ctx.distribution), msg.m, trust or "untrusted")
+    if not trust then
+      what = what .. string.format(" (my Group %s, roster %d)", settings().shareGroup and "on" or "off", #Trust.RosterList())
+    end
+    ns.Spike.Count(what)
   end
   if not trust then
     ns.Debug("sync: dropped %s from untrusted %s", msg.m, tostring(ctx.senderKey or ctx.sender))

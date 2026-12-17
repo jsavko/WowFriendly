@@ -2429,6 +2429,9 @@ do
   eq(S.Shape(nil), "other", "shape: unreadable")
   ok(D.db.spike == nil or D.db.spike.run == nil, "no spike run yet")
   local E = NewClient("Echo", "Tester", { party = "s1" })
+  D.party = "s1"
+  rosterUpdate(E)
+  D.party = nil
   local whisperTargets = {}
   C_ChatInfo.SendAddonMessage = function(prefix, text, chatType, target)
     local cur = network.current
@@ -2443,7 +2446,8 @@ do
   ok(as(E, E.ns.Spike.Run), "the spike runs")
   local run = E.db.spike and E.db.spike.run
   ok(run and run.name == "Echo" and run.second == "Tester" and run.realm == "", "it records how the client names the player")
-  eq(table.concat(whisperTargets, "|"), "Echo Tester", "it whispers itself once, with both names and no realm")
+  eq(table.concat(whisperTargets, "|"), "Echo Tester|Dana Deaf", "it whispers itself and each group member, with both names and no realm")
+  eq(run.partyWhispers, 1, "the group whispers are counted")
   ok(run.got["w:full"] and run.got["w:full"].shape == "first surname" and run.got["w:full"].sender == "Echo Tester", "whisper by both names: received, sender form recorded")
   ok(run.got["group"] and run.got["group"].channel == "PARTY", "own echo on the party channel recorded")
   ok(run.got["channel"] and run.got["channel"].channel == "CHANNEL", "own echo on the custom channel recorded")
@@ -2460,6 +2464,9 @@ do
   end)
   ok(E.db.spike.senders.PARTY["first surname"] == 1, "sender shapes of real traffic are counted")
   ok(E.db.spike.traffic["in PARTY from others"] == 1, "messages from others are counted apart from own echoes")
+  -- a spike message from another player is counted, never taken for our own echo
+  as(E, function() E.ns.frame:Fire("CHAT_MSG_ADDON", "WFSPIKE", "w:party", "WHISPER", "Other Player") end)
+  eq(E.db.spike.traffic["spike w:party on WHISPER from others"], 1, "a spike whisper from someone else is counted on the receiving side")
   ok(E.db.spike.run.account and E.db.spike.run.account.IsTrialAccount == "no such function", "account restriction flags are recorded")
   ok(E.db.spike.events.SCENARIO_COMPLETED == 1, "completion events that fire are counted")
   E.party = "s1"

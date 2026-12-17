@@ -102,10 +102,32 @@ local function send(tag, chatType, target)
   running.sent[tag] = ok and tostring(result) or ("error: " .. tostring(result))
 end
 
+-- Always listening for the spike prefix: our own echoes belong to a running test, and a
+-- spike message from another player is counted, so one side can run /wf spike and the
+-- other side's saved file shows what got through.
+local function OnSpikeMessage(prefix, text, channel, sender)
+  if ns.Readable(prefix, "string") ~= PREFIX then return end
+  text, sender, channel = ns.Readable(text, "string"), ns.Readable(sender, "string"), ns.Readable(channel, "string")
+  if not text then return end
+  local me = ns.Identity.SelfKey()
+  local senderKey = sender and ns.Identity.KeyFromSender(sender) or nil
+  if me and senderKey and ns.Identity.SameName(senderKey, me) then
+    if running and not running.got[text] then
+      running.got[text] = { sender = sender, shape = Spike.Shape(sender), channel = channel or "?" }
+    end
+    return
+  end
+  Spike.Count(string.format("spike %s on %s from others", text, channel or "?"))
+end
+
+ns.OnInit(function()
+  if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then pcall(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX) end
+  ns.RegisterEvent("CHAT_MSG_ADDON", OnSpikeMessage)
+end)
+
 local function finish()
   local run = running
   running = nil
-  ns.UnregisterEvent("CHAT_MSG_ADDON")
   if not run then return end
   if run.joinedChannel and LeaveChannelByName and not (ns.db.settings.shareEveryone) then
     pcall(LeaveChannelByName, ns.Channel and ns.Channel.NAME or "WowFriendlyEveryone")
@@ -124,6 +146,9 @@ local function finish()
     elseif run.skipped[tag] then
       ns.Print("  %s: skipped (%s)", tag, run.skipped[tag])
     end
+  end
+  if run.sent["w:party"] then
+    ns.Print("  w:party: whispered %d group member(s) (%s); their /wf spike data shows whether it arrived", run.partyWhispers, run.sent["w:party"])
   end
 end
 
@@ -148,13 +173,6 @@ function Spike.Run()
   end
   running = { time = ns.Now(), build = GetBuildInfo and select(4, GetBuildInfo()) or nil,
     name = name, second = second, realm = realm, account = AccountFlags(), sent = {}, got = {}, skipped = {} }
-  if C_ChatInfo.RegisterAddonMessagePrefix then pcall(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX) end
-  ns.RegisterEvent("CHAT_MSG_ADDON", function(prefix, text, channel, sender)
-    if not running or ns.Readable(prefix, "string") ~= PREFIX then return end
-    text, sender, channel = ns.Readable(text, "string"), ns.Readable(sender, "string"), ns.Readable(channel, "string")
-    if not text or running.got[text] then return end
-    running.got[text] = { sender = sender or "(secret)", shape = Spike.Shape(sender), channel = channel or "?" }
-  end)
 
   ns.Print("Running the spike: whispering myself and listening for my own echo (%d seconds)...", WAIT)
   if second and second ~= "" and not ns.Identity.IsRealmName(second) then
@@ -166,6 +184,16 @@ function Spike.Run()
   if IsInGroup and ns.SafeCall("boolean", IsInGroup) then
     local inRaid = IsInRaid and ns.SafeCall("boolean", IsInRaid)
     send("group", inRaid and "RAID" or "PARTY")
+    -- The question the Group circle rests on: does an addon whisper reach a group
+    -- member who is not a friend? Their client counts it when it arrives.
+    local n = 0
+    for _, key in ipairs(ns.Trust.RosterList()) do
+      if n < 4 and ns.Identity.HasSurname(key) then
+        n = n + 1
+        send("w:party", "WHISPER", key)
+      end
+    end
+    if n > 0 then running.partyWhispers = n end
   else
     running.skipped["group"] = "not in a group; run it again in any party to learn the PARTY sender form"
   end

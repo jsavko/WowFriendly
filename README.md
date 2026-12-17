@@ -278,8 +278,14 @@ party and channel,
 `GetNormalizedRealmName()` is empty, a whisper is delivered only when addressed with both names
 (not by first name alone), and an addon message on the custom channel comes back to its sender.
 
+Also verified, with a second account: an addon message on the party channel and on the custom
+channel reaches another account. **Free-trial accounts can listen but not speak:** every addon
+message a trial account sends is accepted and then dropped by the server, so a trial account
+sees other people's public ratings but cannot share its own or take part in the group exchange.
+
 Not yet verified on a live client: whether an addon whisper reaches a group member who is not a
-friend (the Group circle depends on it); whether group
+friend (the Group circle depends on it; `/wf spike` in a party whispers each member and their
+client counts what arrives); whether group
 member names stay readable inside instances and which completion events fire (`ENCOUNTER_END`,
 `LFG_COMPLETION_REWARD`, `CHALLENGE_MODE_COMPLETED`, `SCENARIO_COMPLETED` are all listened
 for); whether Group Finder (instance) groups need the `INSTANCE_CHAT` channel, which is not used

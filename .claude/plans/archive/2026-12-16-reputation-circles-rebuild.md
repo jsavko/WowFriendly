@@ -379,6 +379,23 @@ syncing. Additions that old clients ignore (`HandleMessage` drops unknown `m`, `
   - Phase 8, in-game walk-through with two non-friend characters (README checklist 9 and 10).
   When another addon user on this build groups with the character, read
   `WTF/Account/<account>/SavedVariables/WowFriendly.lua` after a `/reload` to settle them.
+- **Two-account spike, 2026-12-17** (Rhale on the full account, Johanin Vail on a free-trial
+  account, partied; both files read from `WTF/Account/*/SavedVariables/WowFriendly.lua`):
+  - The trial account reports `IsTrialAccount` and `IsRestrictedAccount` true. Every addon
+    message it sent (4 on PARTY, 2 on CHANNEL, a whisper to itself) returned success and was
+    dropped: it saw no echo of its own and the full account received none of them. **A trial
+    account can listen but not speak.**
+  - Full account to trial account works on PARTY and on the custom channel: Johanin received
+    Rhale's spike messages on both. That settles item 4: a channel addon message reaches a
+    second account.
+  - Johanin received one hello from Rhale and classed it untrusted. Most likely it arrived
+    before `/wf group on` was typed there; the counter now records the Group setting and roster
+    size so the next run can tell.
+  - Still open: item 2 in the one direction that can be tested, a whisper from the full account
+    to a non-friend party member. `/wf spike` now whispers each group member and the receiving
+    client counts it (`spike w:party on WHISPER from others`).
+  - Seen in passing: switching a circle on mid-group reaches nobody until the roster changes,
+    because the other members do not say hello again.
 - **Consequences applied** (the user also corrected this directly: names are first and last
   name with no server):
   - The test harness's server now sends `First Last` and delivers a whisper only to the full
